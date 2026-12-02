@@ -87,7 +87,7 @@ begin
 
     // Before the socket opens: the first visitor must not pay for loading the
     // catalog and scanning the tool class.
-    ConfigureSite(TPath.Combine(ExtractFilePath(ParamStr(0)), 'data' + PathDelim + 'delphiday.json'));
+    ConfigureSite(TPath.Combine(ExtractFilePath(ParamStr(0)), 'data' + PathDelim + 'delphiday.json'), LPort);
 
     if WebRequestHandler <> nil then
       WebRequestHandler.WebModuleClass := WebModuleClass;

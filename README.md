@@ -13,6 +13,12 @@
 
 Please follow the documentation at [mcpconnect.delphiblocks.dev](https://mcpconnect.delphiblocks.dev/)!
 
+In-depth notes in this repository:
+
+- [OAuth 2.1](Docs/oauth.md): bearer-token authentication, token validators, JWKS and the metadata proxy.
+- [WebMCP in MCPConnect](Docs/webmcp.md): offering your tools to the AI agent built into the browser, and how a call reaches the server.
+- [WebMCP + MCP server vs a REST server](Docs/webmcp-vs-rest.md): why one set of tools serves pages, browser agents and external agents, and how to secure it.
+
 -----
 
 ## ✨ What is MCP?
@@ -35,6 +41,7 @@ MCPConnect handles the serialization, routing, and context management required f
 - 🚛 **Transports** - Built-in HTTP (WebBroker, Indy) and STDIO transports for both stateless and persistent connections.
 - 🗂️ **Session Management** - Built-in stateful session support across requests with automatic cleanup and custom session data.
 - 🔐 **OAuth 2.1** — Built-in support for OAuth 2.1 bearer-token authentication following the MCP Authorization specification, with pluggable token validators, JWKS key management, and a metadata proxy for providers that don't fully advertise PKCE support.
+- 🌐 **WebMCP** - Offer your MCP tools to the AI agent built into the visitor's browser, on the pages your server renders (for example with WebStencils). Tag an `[McpTool]` with `webmcp` and each page chooses which tools it offers; calls go through your `/mcp` endpoint with the visitor's session, so the same tools, authorization and rules apply. *Prototype: WebMCP is a W3C draft browser API.* See [WebMCP in MCPConnect](Docs/webmcp.md).
 - ⚡ **Low boilerplate** - mcp-connect generates all the MCP endpoints for you apart from your tools, prompts and resources.
 
 -----

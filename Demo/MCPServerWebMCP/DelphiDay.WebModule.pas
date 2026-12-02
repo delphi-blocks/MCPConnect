@@ -131,9 +131,10 @@ function ResolveTemplatesRoot: string;
 
 /// <summary>
 ///   Loads the catalog and builds the MCP server. Called before the socket
-///   opens, so no client pays for the one-time setup.
+///   opens, so no client pays for the one-time setup. APort is the port the
+///   site listens on: only pages served from it may call /mcp.
 /// </summary>
-procedure ConfigureSite(const ADataFile: string);
+procedure ConfigureSite(const ADataFile: string; APort: Integer = 8080);
 
 implementation
 
@@ -164,7 +165,7 @@ begin
   Result := GResolvedRoot;
 end;
 
-procedure ConfigureSite(const ADataFile: string);
+procedure ConfigureSite(const ADataFile: string; APort: Integer);
 begin
   if Assigned(ServerMCP) then
     Exit;
@@ -184,6 +185,17 @@ begin
       // The calls come from this site's own pages, so they are same-origin and
       // need no CORS.
       .SetCORS(False)
+      // The visitor's cookie goes with every request the browser makes to
+      // this host, including one started by another site's page. Without an
+      // allowlist the server accepts any Origin, and SameSite would be the
+      // only thing stopping that site from calling /mcp as the visitor. With
+      // it, a request whose Origin is not one of these gets 403. A request
+      // with no Origin still passes: browsers send one on a POST, non-browser
+      // MCP clients do not. Behind a real domain, list that origin instead.
+      .SetAllowedOrigins([
+        Format('http://localhost:%d', [APort]),
+        Format('http://127.0.0.1:%d', [APort])
+      ])
       // The transport sends the session cookie back on every response, and by
       // default marks it Secure, which a browser will not return over plain
       // http. This demo runs on http://localhost; behind https, leave it on.

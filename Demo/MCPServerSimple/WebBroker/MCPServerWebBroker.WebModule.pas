@@ -43,7 +43,9 @@ uses
   // Content writers must be linked in the host that uses them: the demo
   // registers them from MCPServer.Config, but the units have to be reachable.
   MCPConnect.Content.Writers.RTL,
-  MCPConnect.Content.Writers.VCL,
+  {$IFDEF FRAMEWORK_VCL}
+  MCPConnect.Content.Writers.VCL,   // not in the console / Linux host
+  {$ENDIF}
 
   MCPConnect.Transport.WebBroker,   // TJRPCDispatcher
   MCPConnect.JRPC.Server;           // TJRPCServer
@@ -64,7 +66,7 @@ var
 
 implementation
 
-{%CLASSGROUP 'Vcl.Controls.TControl'}
+{%CLASSGROUP 'System.Classes.TPersistent'}
 
 uses
   MCPServer.Config;

@@ -12,6 +12,12 @@
         <Projects Include="Stdio\MCPServerStdio.dproj">
             <Dependencies/>
         </Projects>
+        <Projects Include="Indy\MCPServerIndyConsole.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="WebBroker\MCPServerWebBrokerConsole.dproj">
+            <Dependencies/>
+        </Projects>
     </ItemGroup>
     <ProjectExtensions>
         <Borland.Personality>Default.Personality.12</Borland.Personality>
@@ -47,14 +53,32 @@
     <Target Name="MCPServerStdio:Make">
         <MSBuild Projects="Stdio\MCPServerStdio.dproj" Targets="Make"/>
     </Target>
+    <Target Name="MCPServerIndyConsole">
+        <MSBuild Projects="Indy\MCPServerIndyConsole.dproj"/>
+    </Target>
+    <Target Name="MCPServerIndyConsole:Clean">
+        <MSBuild Projects="Indy\MCPServerIndyConsole.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="MCPServerIndyConsole:Make">
+        <MSBuild Projects="Indy\MCPServerIndyConsole.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="MCPServerWebBrokerConsole">
+        <MSBuild Projects="WebBroker\MCPServerWebBrokerConsole.dproj"/>
+    </Target>
+    <Target Name="MCPServerWebBrokerConsole:Clean">
+        <MSBuild Projects="WebBroker\MCPServerWebBrokerConsole.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="MCPServerWebBrokerConsole:Make">
+        <MSBuild Projects="WebBroker\MCPServerWebBrokerConsole.dproj" Targets="Make"/>
+    </Target>
     <Target Name="Build">
-        <CallTarget Targets="MCPServerIndy;MCPServerWebBroker;MCPServerStdio"/>
+        <CallTarget Targets="MCPServerIndy;MCPServerWebBroker;MCPServerStdio;MCPServerIndyConsole;MCPServerWebBrokerConsole"/>
     </Target>
     <Target Name="Clean">
-        <CallTarget Targets="MCPServerIndy:Clean;MCPServerWebBroker:Clean;MCPServerStdio:Clean"/>
+        <CallTarget Targets="MCPServerIndy:Clean;MCPServerWebBroker:Clean;MCPServerStdio:Clean;MCPServerIndyConsole:Clean;MCPServerWebBrokerConsole:Clean"/>
     </Target>
     <Target Name="Make">
-        <CallTarget Targets="MCPServerIndy:Make;MCPServerWebBroker:Make;MCPServerStdio:Make"/>
+        <CallTarget Targets="MCPServerIndy:Make;MCPServerWebBroker:Make;MCPServerStdio:Make;MCPServerIndyConsole:Make;MCPServerWebBrokerConsole:Make"/>
     </Target>
     <Import Project="$(BDS)\Bin\CodeGear.Group.Targets" Condition="Exists('$(BDS)\Bin\CodeGear.Group.Targets')"/>
 </Project>

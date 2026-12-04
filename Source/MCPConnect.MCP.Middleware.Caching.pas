@@ -43,7 +43,8 @@ uses
 
   MCPConnect.JRPC.Middleware,
   MCPConnect.MCP.Middleware,
-  MCPConnect.MCP.Types.Base;
+  MCPConnect.MCP.Types.Base,
+  MCPConnect.Storage;
 
 const
   /// <summary>
@@ -62,8 +63,9 @@ const
   /// <summary>
   ///   The partition of genuinely unauthenticated requests, and of requests
   ///   carrying the static shared token, which is a gate and not an identity.
+  ///   TMCPIdentity.PartitionKey answers it.
   /// </summary>
-  MCP_CACHE_ANON_PARTITION = 'anon';
+  MCP_CACHE_ANON_PARTITION = MCP_PARTITION_ANONYMOUS;
 
   /// <summary>
   ///   The partition of an operation whose policy is ScopePublic: one entry
@@ -463,9 +465,10 @@ type
   private
     /// <summary>
     ///   Who the entry is for: MCP_CACHE_PUBLIC_PARTITION for a public
-    ///   policy, MCP_CACHE_ANON_PARTITION for an unauthenticated caller, a
-    ///   hash of issuer, subject, client and scope otherwise. '' when the
-    ///   caller is authenticated but has no subject: no identity, no cache.
+    ///   policy, TMCPIdentity.PartitionKey otherwise (MCP_CACHE_ANON_PARTITION
+    ///   for an unauthenticated caller, a hash of issuer, subject, client and
+    ///   scope for an authenticated one). '' when the caller is authenticated
+    ///   but has no subject: no identity, no cache.
     /// </summary>
     function PartitionOf(AContext: TMiddlewareContext; AScope: TCacheScope): string;
 
@@ -520,7 +523,6 @@ uses
   WalKey.Stores.Memory,
 
   MCPConnect.Metrics,
-  MCPConnect.Storage,
   MCPConnect.MCP.Types.Mrtr,
   MCPConnect.MCP.Types.Tools,
   MCPConnect.MCP.Types.Prompts,
@@ -546,11 +548,6 @@ const
   ///   The prefix of a per-uri generation key in MCP_COLLECTION_CACHE_GEN.
   /// </summary>
   URI_GENERATION_PREFIX = 'uri';
-
-  /// <summary>
-  ///   How many hex digits of the identity hash name a private partition.
-  /// </summary>
-  PARTITION_LENGTH = 16;
 
   /// <summary>
   ///   The envelope members: format, class, result.
@@ -964,27 +961,13 @@ begin
 end;
 
 function TMCPResponseCachingMiddleware.PartitionOf(AContext: TMiddlewareContext; AScope: TCacheScope): string;
-var
-  LToken: TMCPAccessToken;
 begin
   if AScope = TCacheScope.ScopePublic then
     Exit(MCP_CACHE_PUBLIC_PARTITION);
 
-  // Every request carries a token, empty when nobody authenticated, so its
-  // presence says nothing: Authenticated does. The static shared token leaves
-  // it False, and everybody holding it is rightly the same caller.
-  if not AContext.TryFind<TMCPAccessToken>(LToken) or not LToken.Authenticated then
-    Exit(MCP_CACHE_ANON_PARTITION);
-
-  // Authenticated, and nobody in particular: no identity, no cache
-  if LToken.Subject = '' then
-    Exit('');
-
-  // The subject is the stable part: hashing the whole token would turn every
-  // refresh into a cold cache
-  Result := THashSHA2.GetHashString(
-    LToken.Issuer + #10 + LToken.Subject + #10 + LToken.ClientId + #10 + LToken.Scope,
-    THashSHA2.TSHA2Version.SHA256).Substring(0, PARTITION_LENGTH);
+  // One rule for the partition, shared with whoever needs it outside the
+  // cache: Authenticated decides, never the token's presence
+  Result := TMCPIdentity.PartitionKey(AContext.RPCContext);
 end;
 
 function TMCPResponseCachingMiddleware.Cacheable(AContext: TMiddlewareContext;

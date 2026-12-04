@@ -20,6 +20,9 @@
 ///   view of it, so every collection MCPConnect writes lands under one prefix
 ///   ('mcpconnect_cache', 'mcpconnect_oauth-keys', ...). Several servers can
 ///   then share one store, each with its own prefix.
+///
+///   TMCPIdentity derives from a request whom per-user data belongs to, and
+///   which response-cache partition a request falls in.
 /// </summary>
 unit MCPConnect.Storage;
 
@@ -34,7 +37,9 @@ uses
   Neon.Core.Persistence,
 
   WalKey.Core,
-  WalKey.Adapters.Entity;
+  WalKey.Adapters.Entity,
+
+  JRPC.Core;
 
 const
   /// <summary>
@@ -68,11 +73,39 @@ const
   MCP_COLLECTION_OAUTH_PROXY = 'oauth-metadata-proxy';
   MCP_COLLECTION_APP = 'app';
 
+  /// <summary>
+  ///   The owner of what a STDIO server keeps per user. The client launched
+  ///   the process for one user, so there is one owner, and with a FileTree
+  ///   store what it set survives a restart.
+  /// </summary>
+  MCP_OWNER_DEFAULT = 'default';
+
+  /// <summary>
+  ///   Starts the owner key of an authenticated caller: 'u_' and the SHA-256
+  ///   of issuer and subject, in lower-case hex.
+  /// </summary>
+  MCP_OWNER_USER_PREFIX = 'u_';
+
+  /// <summary>
+  ///   The cache partition of a request nobody authenticated, and of one
+  ///   carrying the static shared token, which is a gate and not an
+  ///   identity.
+  /// </summary>
+  MCP_PARTITION_ANONYMOUS = 'anon';
+
+  /// <summary>
+  ///   How many hex digits of the identity hash name a private cache
+  ///   partition.
+  /// </summary>
+  MCP_PARTITION_LENGTH = 16;
+
 resourcestring
   SMCPStorageNoStore = 'Storage is not configured; call .Plugin.Configure<IStorageConfig> first';
   SMCPStorageNilStore = 'TMCPStorage needs a store';
   SMCPStorageNoPrefix = 'A storage key prefix cannot be empty';
   SMCPStorageCustomBackend = 'A custom store is built by the application, not by TMCPStorageFactory';
+  SMCPIdentityNoOwner = 'A per-user key needs an owner';
+  SMCPIdentityNoItem = 'A per-user key needs an item name';
 
 type
   /// <summary>
@@ -229,16 +262,114 @@ type
     class function Namespaced(const AStore: IKeyValue; const APrefix: string): IKeyValue; static;
   end;
 
+  /// <summary>
+  ///   Whom a request is for, derived from the request itself: 2026-07-28 has
+  ///   no session to hang per-user state on.
+  /// </summary>
+  /// <remarks>
+  ///   Two rules, side by side, so that neither is reinvented in a tool. The
+  ///   owner (TryUserKey) is the person: issuer and subject, the same in
+  ///   every MCP client and across a change of scopes, which is what
+  ///   preferences want. The partition (PartitionKey) is the grant: issuer,
+  ///   subject, client and scope, which is what the response cache wants,
+  ///   since the handlers authorize on scopes below it.
+  ///
+  ///   Both read TMCPAccessToken.Authenticated, never whether a token is in
+  ///   the context: the transport puts one into every request, empty when
+  ///   nobody authenticated. The static shared token (IAuthTokenConfig) does
+  ///   not set it: it is a gate, and everybody holding it is the same caller.
+  /// </remarks>
+  TMCPIdentity = record
+  public
+    /// <summary>
+    ///   The owner of what the caller keeps in the store.
+    /// </summary>
+    /// <param name="AContext">
+    ///   The request context, as a tool gets it with [Context].
+    /// </param>
+    /// <param name="AKey">
+    ///   MCP_OWNER_DEFAULT over STDIO; MCP_OWNER_USER_PREFIX and the SHA-256
+    ///   of issuer and subject for a caller a validator authenticated over
+    ///   HTTP; '' when the answer is False.
+    /// </param>
+    /// <returns>
+    ///   False for an anonymous HTTP request, for one carrying only the
+    ///   static shared token, for an authenticated token without a subject,
+    ///   and for a context with no transport request in it. Nothing may then
+    ///   be kept per user: a shared owner would let any caller change
+    ///   everybody's data.
+    /// </returns>
+    /// <remarks>
+    ///   STDIO is recognized by the transport (TMCPTransportRequest.Protocol),
+    ///   never by a missing token, so an anonymous HTTP request cannot fall
+    ///   back to the STDIO owner. Undefined counts as HTTP.
+    /// </remarks>
+    class function TryUserKey(AContext: TJRPCContext; out AKey: string): Boolean; static;
+
+    /// <summary>
+    ///   The key of one item the caller keeps: '&lt;owner&gt;:&lt;item&gt;',
+    ///   the owner being TryUserKey's.
+    /// </summary>
+    /// <param name="AContext">
+    ///   The request context.
+    /// </param>
+    /// <param name="AItem">
+    ///   The item, named by the application ('todo.preferences',
+    ///   'delphi.versions'). Never anything personal: it is stored as is.
+    /// </param>
+    /// <param name="AKey">
+    ///   The key to read and write in MCP_COLLECTION_APP; '' when the answer
+    ///   is False.
+    /// </param>
+    /// <returns>
+    ///   False whenever TryUserKey is.
+    /// </returns>
+    /// <exception cref="EKVArgumentError">
+    ///   An empty item.
+    /// </exception>
+    class function TryItemKey(AContext: TJRPCContext; const AItem: string; out AKey: string): Boolean; static;
+
+    /// <summary>
+    ///   '&lt;owner&gt;:&lt;item&gt;', for an owner already known.
+    /// </summary>
+    /// <exception cref="EKVArgumentError">
+    ///   An empty owner or item.
+    /// </exception>
+    class function ItemKey(const AOwner, AItem: string): string; static;
+
+    /// <summary>
+    ///   The response-cache partition of a request.
+    /// </summary>
+    /// <param name="AContext">
+    ///   The request context; nil reads as anonymous.
+    /// </param>
+    /// <returns>
+    ///   MCP_PARTITION_ANONYMOUS for a request nobody authenticated (STDIO
+    ///   included) or carrying the static shared token; '' for an
+    ///   authenticated token without a subject, which must not be cached at
+    ///   all (no identity, no cache); otherwise MCP_PARTITION_LENGTH hex
+    ///   digits of the SHA-256 of issuer, subject, client id and scope.
+    /// </returns>
+    /// <remarks>
+    ///   The subject is the stable part: hashing the whole token would turn
+    ///   every refresh into a cold cache.
+    /// </remarks>
+    class function PartitionKey(AContext: TJRPCContext): string; static;
+  end;
+
 implementation
 
 uses
+  System.Hash,
+
   WalKey.Wrappers,
   WalKey.Stores.Memory,
   WalKey.Stores.FileTree,
   WalKey.Stores.Null,
   WalKey.Adapters.Neon,
 
-  MCPConnect.MCP.Types.Base;
+  MCPConnect.MCP.Types.Base,
+  MCPConnect.Transport.Base;
 
 { TMCPStorage }
 
@@ -324,6 +455,89 @@ begin
     raise EKVArgumentError.Create(SMCPStorageNoPrefix);
 
   Result := TKVPrefixCollectionsWrapper.Create(AStore, APrefix, MCP_STORAGE_SEPARATOR);
+end;
+
+{ TMCPIdentity }
+
+class function TMCPIdentity.TryUserKey(AContext: TJRPCContext; out AKey: string): Boolean;
+var
+  LRequest: TMCPTransportRequest;
+  LToken: TMCPAccessToken;
+begin
+  AKey := '';
+  if not Assigned(AContext) then
+    Exit(False);
+
+  // Without the transport nobody can tell STDIO from an anonymous HTTP
+  // request (a test calling the API directly): fail closed
+  LRequest := AContext.FindContextDataAs<TMCPTransportRequest>;
+  if not Assigned(LRequest) then
+    Exit(False);
+
+  if LRequest.Protocol = TTransportProtocol.Stdio then
+  begin
+    AKey := MCP_OWNER_DEFAULT;
+    Exit(True);
+  end;
+
+  // Every request carries a token, empty when nobody authenticated:
+  // Authenticated is what says somebody did
+  LToken := AContext.FindContextDataAs<TMCPAccessToken>;
+  if not Assigned(LToken) or not LToken.Authenticated or (LToken.Subject = '') then
+    Exit(False);
+
+  // Not the client nor the scope: the same person in another client, or
+  // with other scopes, keeps the same data
+  AKey := MCP_OWNER_USER_PREFIX + THashSHA2.GetHashString(
+    LToken.Issuer + #10 + LToken.Subject, THashSHA2.TSHA2Version.SHA256);
+  Result := True;
+end;
+
+class function TMCPIdentity.TryItemKey(AContext: TJRPCContext; const AItem: string; out AKey: string): Boolean;
+var
+  LOwner: string;
+begin
+  // Refused whoever asks, not only when there is an owner to build it for
+  if AItem = '' then
+    raise EKVArgumentError.Create(SMCPIdentityNoItem);
+
+  Result := TryUserKey(AContext, LOwner);
+  if Result then
+    AKey := ItemKey(LOwner, AItem)
+  else
+    AKey := '';
+end;
+
+class function TMCPIdentity.ItemKey(const AOwner, AItem: string): string;
+begin
+  if AOwner = '' then
+    raise EKVArgumentError.Create(SMCPIdentityNoOwner);
+  if AItem = '' then
+    raise EKVArgumentError.Create(SMCPIdentityNoItem);
+
+  Result := AOwner + MCP_KEY_SEPARATOR + AItem;
+end;
+
+class function TMCPIdentity.PartitionKey(AContext: TJRPCContext): string;
+var
+  LToken: TMCPAccessToken;
+begin
+  LToken := nil;
+  if Assigned(AContext) then
+    LToken := AContext.FindContextDataAs<TMCPAccessToken>;
+
+  // The static shared token leaves Authenticated False, and everybody
+  // holding it is rightly the same caller
+  if not Assigned(LToken) or not LToken.Authenticated then
+    Exit(MCP_PARTITION_ANONYMOUS);
+
+  // Authenticated, and nobody in particular: no identity, no cache
+  if LToken.Subject = '' then
+    Exit('');
+
+  Result := THashSHA2.GetHashString(
+    LToken.Issuer + #10 + LToken.Subject + #10 + LToken.ClientId + #10 + LToken.Scope,
+    THashSHA2.TSHA2Version.SHA256).Substring(0, MCP_PARTITION_LENGTH);
 end;
 
 end.

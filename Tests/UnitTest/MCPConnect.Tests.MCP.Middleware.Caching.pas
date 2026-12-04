@@ -178,6 +178,8 @@ type
     [Test]
     procedure TestVaryChangesTheKey();
     [Test]
+    procedure TestAStoredPreferenceVariesTheKey();
+    [Test]
     procedure TestFilterExcludesATarget();
 
     [Test]
@@ -1031,6 +1033,72 @@ begin
 
   Assert.AreEqual(Int64(1), Caching.Stats(TMCPCacheOperation.ListTools).Hits);
   Assert.AreEqual(Int64(2), Caching.Stats(TMCPCacheOperation.ListTools).Misses);
+end;
+
+procedure TResponseCachingTest.TestAStoredPreferenceVariesTheKey;
+var
+  LContext: TJRPCContext;
+  LRequest: TMCPTransportRequest;
+  LToken: TMCPAccessToken;
+  LAliceKey: string;
+begin
+  ConfigureServer();
+  FServer.Plugin.Configure<IAuthTokenConfig>
+    .SetTokenValidator(
+      function (AContext: TJRPCContext; const AToken: string;
+        AIdentity: TMCPAccessToken): Boolean
+      begin
+        AIdentity.Subject := AToken;
+        Result := True;
+      end)
+  .ApplyConfig;
+
+  // The D6 recipe: an answer that depends on what the caller stored varies
+  // on it, read through the same owner key the tools write with
+  Storage
+    .EnableResponseCaching
+    .SetCacheVary(TMCPCacheOperation.ListTools,
+      function (AContext: TJRPCContext; AParams: TRequestMetaParams): string
+      var
+        LStorage: TMCPStorage;
+        LKey, LValue: string;
+      begin
+        Result := '';
+        LStorage := AContext.FindContextDataAs<TMCPStorage>;
+        if Assigned(LStorage) and TMCPIdentity.TryItemKey(AContext, 'test.flavour', LKey) and
+          LStorage.Collection(MCP_COLLECTION_APP).TryGet(LKey, LValue) then
+          Result := LValue;
+      end)
+  .ApplyConfig;
+
+  // Alice's key, computed outside a request from a context like the one the
+  // transport builds for her
+  LContext := TJRPCContext.Create;
+  LRequest := TMCPTransportRequest.Create;
+  LToken := TMCPAccessToken.Create;
+  try
+    LRequest.Protocol := TTransportProtocol.StreamableHTTP;
+    LToken.Subject := 'alice';
+    LToken.Authenticated := True;
+    LContext.AddContent(LRequest);
+    LContext.AddContent(LToken);
+    Assert.IsTrue(TMCPIdentity.TryItemKey(LContext, 'test.flavour', LAliceKey));
+  finally
+    LContext.Free;
+    LRequest.Free;
+    LToken.Free;
+  end;
+
+  FToken := 'alice';
+  Storage.Storage.Collection(MCP_COLLECTION_APP).Put(LAliceKey, 'vcl');
+  Call('tools/list');
+  Call('tools/list');
+  Storage.Storage.Collection(MCP_COLLECTION_APP).Put(LAliceKey, 'fmx');
+  Call('tools/list');
+
+  Assert.AreEqual(Int64(1), Caching.Stats(TMCPCacheOperation.ListTools).Hits);
+  Assert.AreEqual(Int64(2), Caching.Stats(TMCPCacheOperation.ListTools).Misses,
+    'a changed preference is a new key');
 end;
 
 procedure TResponseCachingTest.TestFilterExcludesATarget;

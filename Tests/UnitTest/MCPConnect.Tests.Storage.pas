@@ -23,6 +23,10 @@ uses
   WalKey.Stores.Memory,
   WalKey.Wrappers,
 
+  JRPC.Core,
+
+  MCPConnect.MCP.Types.Base,
+  MCPConnect.Transport.Base,
   MCPConnect.Storage;
 
 type
@@ -88,9 +92,80 @@ type
     procedure InvalidCollectionRaises;
   end;
 
+  /// <summary>
+  ///   TMCPIdentity over a context built by hand: the transport request and
+  ///   the access token every transport puts into a request.
+  /// </summary>
+  [TestFixture]
+  TMCPIdentityTest = class(TObject)
+  private
+    FContext: TJRPCContext;
+    FRequest: TMCPTransportRequest;
+    FToken: TMCPAccessToken;
+
+    /// <summary>
+    ///   Makes FToken a token a validator accepted.
+    /// </summary>
+    procedure Authenticate(const AIssuer, ASubject: string;
+      const AClientId: string = ''; const AScope: string = '');
+
+    /// <summary>
+    ///   TryUserKey, asserted to answer True.
+    /// </summary>
+    function UserKey: string;
+  public
+    [Setup]
+    procedure Setup;
+    [Teardown]
+    procedure Teardown;
+
+    [Test]
+    procedure StdioIsTheDefaultOwner;
+    [Test]
+    procedure StdioIgnoresTheToken;
+    [Test]
+    procedure AnonymousHttpHasNoOwner;
+    [Test]
+    procedure UndefinedProtocolCountsAsHttp;
+    [Test]
+    procedure ASubjectWithoutAuthenticationHasNoOwner;
+    [Test]
+    procedure AuthenticatedWithoutSubjectHasNoOwner;
+    [Test]
+    procedure NoTransportRequestFailsClosed;
+    [Test]
+    procedure NilContextFailsClosed;
+    [Test]
+    procedure OneOwnerAcrossClientsAndScopes;
+    [Test]
+    procedure DifferentSubjectsDoNotShare;
+    [Test]
+    procedure DifferentIssuersDoNotShare;
+    [Test]
+    procedure TheOwnerKeyHidesTheSubject;
+
+    [Test]
+    procedure ItemKeyJoinsOwnerAndItem;
+    [Test]
+    procedure TryItemKeyFollowsTheOwner;
+    [Test]
+    procedure AnEmptyItemIsRefused;
+    [Test]
+    procedure TwoOwnersKeepTheirOwnItems;
+
+    [Test]
+    procedure PartitionOfAnAnonymousRequest;
+    [Test]
+    procedure PartitionWithoutSubjectIsEmpty;
+    [Test]
+    procedure PartitionSeparatesClientsAndScopes;
+  end;
+
 implementation
 
 uses
+  System.Hash,
+
   Neon.Core.Persistence;
 
 { TMCPStorageTest }
@@ -440,7 +515,282 @@ begin
   end;
 end;
 
+{ TMCPIdentityTest }
+
+procedure TMCPIdentityTest.Setup;
+begin
+  FContext := TJRPCContext.Create;
+  FRequest := TMCPTransportRequest.Create;
+  FToken := TMCPAccessToken.Create;
+
+  // What TMCPTransportHandler does for every request: the token goes in
+  // whether or not anybody authenticated
+  FRequest.Protocol := TTransportProtocol.StreamableHTTP;
+  FContext.AddContent(FRequest);
+  FContext.AddContent(FToken);
+end;
+
+procedure TMCPIdentityTest.Teardown;
+begin
+  FContext.Free;
+  FRequest.Free;
+  FToken.Free;
+end;
+
+procedure TMCPIdentityTest.Authenticate(const AIssuer, ASubject, AClientId, AScope: string);
+begin
+  FToken.Issuer := AIssuer;
+  FToken.Subject := ASubject;
+  FToken.ClientId := AClientId;
+  FToken.Scope := AScope;
+  FToken.Authenticated := True;
+end;
+
+function TMCPIdentityTest.UserKey: string;
+begin
+  Assert.IsTrue(TMCPIdentity.TryUserKey(FContext, Result), 'an owner was expected');
+end;
+
+procedure TMCPIdentityTest.StdioIsTheDefaultOwner;
+begin
+  FRequest.Protocol := TTransportProtocol.Stdio;
+  Assert.AreEqual(MCP_OWNER_DEFAULT, UserKey);
+end;
+
+procedure TMCPIdentityTest.StdioIgnoresTheToken;
+begin
+  // One user per process: whatever the token says, the owner is the same
+  FRequest.Protocol := TTransportProtocol.Stdio;
+  Authenticate('https://auth.example.com', 'alice');
+  Assert.AreEqual(MCP_OWNER_DEFAULT, UserKey);
+end;
+
+procedure TMCPIdentityTest.AnonymousHttpHasNoOwner;
+var
+  LKey: string;
+begin
+  LKey := 'untouched';
+  Assert.IsFalse(TMCPIdentity.TryUserKey(FContext, LKey));
+  Assert.AreEqual('', LKey);
+end;
+
+procedure TMCPIdentityTest.UndefinedProtocolCountsAsHttp;
+var
+  LKey: string;
+begin
+  FRequest.Protocol := TTransportProtocol.Undefined;
+  Assert.IsFalse(TMCPIdentity.TryUserKey(FContext, LKey), 'never the STDIO owner');
+
+  Authenticate('https://auth.example.com', 'alice');
+  Assert.IsTrue(UserKey.StartsWith(MCP_OWNER_USER_PREFIX));
+end;
+
+procedure TMCPIdentityTest.ASubjectWithoutAuthenticationHasNoOwner;
+var
+  LKey: string;
+begin
+  // The static shared token, or a token nobody checked: claims alone are not
+  // an identity
+  Authenticate('https://auth.example.com', 'alice');
+  FToken.Authenticated := False;
+
+  Assert.IsFalse(TMCPIdentity.TryUserKey(FContext, LKey));
+end;
+
+procedure TMCPIdentityTest.AuthenticatedWithoutSubjectHasNoOwner;
+var
+  LKey: string;
+begin
+  Authenticate('https://auth.example.com', '');
+  Assert.IsFalse(TMCPIdentity.TryUserKey(FContext, LKey));
+  Assert.AreEqual('', LKey);
+end;
+
+procedure TMCPIdentityTest.NoTransportRequestFailsClosed;
+var
+  LContext: TJRPCContext;
+  LKey: string;
+begin
+  Authenticate('https://auth.example.com', 'alice');
+
+  LContext := TJRPCContext.Create;
+  try
+    LContext.AddContent(FToken);
+    Assert.IsFalse(TMCPIdentity.TryUserKey(LContext, LKey));
+  finally
+    LContext.Free;
+  end;
+end;
+
+procedure TMCPIdentityTest.NilContextFailsClosed;
+var
+  LKey: string;
+begin
+  Assert.IsFalse(TMCPIdentity.TryUserKey(nil, LKey));
+  Assert.AreEqual(MCP_PARTITION_ANONYMOUS, TMCPIdentity.PartitionKey(nil));
+end;
+
+procedure TMCPIdentityTest.OneOwnerAcrossClientsAndScopes;
+var
+  LFirst: string;
+begin
+  Authenticate('https://auth.example.com', 'alice', 'claude-desktop', 'docs:read');
+  LFirst := UserKey;
+
+  Authenticate('https://auth.example.com', 'alice', 'vscode', 'docs:read docs:write');
+  Assert.AreEqual(LFirst, UserKey, 'the same person in another client');
+end;
+
+procedure TMCPIdentityTest.DifferentSubjectsDoNotShare;
+var
+  LAlice: string;
+begin
+  Authenticate('https://auth.example.com', 'alice');
+  LAlice := UserKey;
+
+  Authenticate('https://auth.example.com', 'bob');
+  Assert.AreNotEqual(LAlice, UserKey);
+end;
+
+procedure TMCPIdentityTest.DifferentIssuersDoNotShare;
+var
+  LFirst: string;
+begin
+  // Two identity providers may well hand out the same subject
+  Authenticate('https://one.example.com', '42');
+  LFirst := UserKey;
+
+  Authenticate('https://two.example.com', '42');
+  Assert.AreNotEqual(LFirst, UserKey);
+end;
+
+procedure TMCPIdentityTest.TheOwnerKeyHidesTheSubject;
+var
+  LKey: string;
+begin
+  Authenticate('https://auth.example.com', 'alice@example.com');
+  LKey := UserKey;
+
+  Assert.AreEqual(MCP_OWNER_USER_PREFIX + THashSHA2.GetHashString(
+    'https://auth.example.com'#10'alice@example.com', THashSHA2.TSHA2Version.SHA256), LKey);
+  Assert.AreEqual(Length(MCP_OWNER_USER_PREFIX) + 64, Length(LKey));
+  Assert.DoesNotContain(LKey, 'alice', False);
+  Assert.DoesNotContain(LKey, MCP_KEY_SEPARATOR, False);
+end;
+
+procedure TMCPIdentityTest.ItemKeyJoinsOwnerAndItem;
+begin
+  Assert.AreEqual('default:todo.preferences',
+    TMCPIdentity.ItemKey(MCP_OWNER_DEFAULT, 'todo.preferences'));
+
+  Assert.WillRaise(
+    procedure
+    begin
+      TMCPIdentity.ItemKey('', 'todo.preferences');
+    end, EKVArgumentError);
+end;
+
+procedure TMCPIdentityTest.TryItemKeyFollowsTheOwner;
+var
+  LKey: string;
+begin
+  Assert.IsFalse(TMCPIdentity.TryItemKey(FContext, 'delphi.versions', LKey));
+  Assert.AreEqual('', LKey);
+
+  Authenticate('https://auth.example.com', 'alice');
+  Assert.IsTrue(TMCPIdentity.TryItemKey(FContext, 'delphi.versions', LKey));
+  Assert.AreEqual(UserKey + MCP_KEY_SEPARATOR + 'delphi.versions', LKey);
+
+  FRequest.Protocol := TTransportProtocol.Stdio;
+  Assert.IsTrue(TMCPIdentity.TryItemKey(FContext, 'delphi.versions', LKey));
+  Assert.AreEqual('default:delphi.versions', LKey);
+end;
+
+procedure TMCPIdentityTest.AnEmptyItemIsRefused;
+begin
+  // Even with nobody to build the key for: a bug in the caller is not a
+  // matter of who is calling
+  Assert.WillRaise(
+    procedure
+    var
+      LKey: string;
+    begin
+      TMCPIdentity.TryItemKey(FContext, '', LKey);
+    end, EKVArgumentError);
+end;
+
+procedure TMCPIdentityTest.TwoOwnersKeepTheirOwnItems;
+var
+  LStorage: TMCPStorage;
+  LKey, LValue: string;
+begin
+  LStorage := TMCPStorage.Create(TMCPStorageFactory.Create(TMCPStorageBackend.Memory));
+  try
+    Authenticate('https://auth.example.com', 'alice');
+    Assert.IsTrue(TMCPIdentity.TryItemKey(FContext, 'delphi.platforms', LKey));
+    LStorage.Collection(MCP_COLLECTION_APP).Put(LKey, '["Win64"]');
+
+    Authenticate('https://auth.example.com', 'bob');
+    Assert.IsTrue(TMCPIdentity.TryItemKey(FContext, 'delphi.platforms', LKey));
+    Assert.IsFalse(LStorage.Collection(MCP_COLLECTION_APP).TryGet(LKey, LValue),
+      'bob does not read alice''s platforms');
+    LStorage.Collection(MCP_COLLECTION_APP).Put(LKey, '["Android64"]');
+
+    Authenticate('https://auth.example.com', 'alice');
+    Assert.IsTrue(TMCPIdentity.TryItemKey(FContext, 'delphi.platforms', LKey));
+    Assert.AreEqual('["Win64"]', LStorage.Collection(MCP_COLLECTION_APP).Get(LKey));
+  finally
+    LStorage.Free;
+  end;
+end;
+
+procedure TMCPIdentityTest.PartitionOfAnAnonymousRequest;
+begin
+  Assert.AreEqual(MCP_PARTITION_ANONYMOUS, TMCPIdentity.PartitionKey(FContext));
+
+  // STDIO is anonymous to the cache: one user per process anyway
+  FRequest.Protocol := TTransportProtocol.Stdio;
+  Assert.AreEqual(MCP_PARTITION_ANONYMOUS, TMCPIdentity.PartitionKey(FContext));
+
+  FRequest.Protocol := TTransportProtocol.StreamableHTTP;
+  Authenticate('https://auth.example.com', 'alice');
+  FToken.Authenticated := False;
+  Assert.AreEqual(MCP_PARTITION_ANONYMOUS, TMCPIdentity.PartitionKey(FContext),
+    'claims nobody checked are no identity');
+end;
+
+procedure TMCPIdentityTest.PartitionWithoutSubjectIsEmpty;
+begin
+  Authenticate('https://auth.example.com', '');
+  Assert.AreEqual('', TMCPIdentity.PartitionKey(FContext), 'no identity, no cache');
+end;
+
+procedure TMCPIdentityTest.PartitionSeparatesClientsAndScopes;
+var
+  LFirst, LOtherClient, LOtherScope: string;
+begin
+  Authenticate('https://auth.example.com', 'alice', 'claude-desktop', 'docs:read');
+  LFirst := TMCPIdentity.PartitionKey(FContext);
+  Assert.AreEqual(MCP_PARTITION_LENGTH, Length(LFirst));
+  Assert.AreEqual(THashSHA2.GetHashString(
+    'https://auth.example.com'#10'alice'#10'claude-desktop'#10'docs:read',
+    THashSHA2.TSHA2Version.SHA256).Substring(0, MCP_PARTITION_LENGTH), LFirst);
+
+  Authenticate('https://auth.example.com', 'alice', 'vscode', 'docs:read');
+  LOtherClient := TMCPIdentity.PartitionKey(FContext);
+
+  Authenticate('https://auth.example.com', 'alice', 'claude-desktop', 'docs:read docs:write');
+  LOtherScope := TMCPIdentity.PartitionKey(FContext);
+
+  // Where the owner is one, the partition is three: the handlers authorize
+  // on the grant, below the cache
+  Assert.AreNotEqual(LFirst, LOtherClient);
+  Assert.AreNotEqual(LFirst, LOtherScope);
+  Assert.AreNotEqual(LOtherClient, LOtherScope);
+end;
+
 initialization
   TDUnitX.RegisterTestFixture(TMCPStorageTest);
+  TDUnitX.RegisterTestFixture(TMCPIdentityTest);
 
 end.

@@ -186,9 +186,79 @@ end;
 * `Put(Key, Value, TTLSeconds)` expires the entry; without a TTL it stays until deleted (`Delete`) — and, over memory, counts against `MaxEntries` for good (see Caveats).
 * The tool object is built for every call, so the `[Context]` field is all it needs: there is no store to open or close.
 
-`Demo/MCPServer` has a working pair, `set_preferences` / `get_preferences` (`TTodoPreferenceTools` in `MCPServer.Tools.pas`).
+The keys above are the same for every caller. To keep something per user, build the key with `TMCPIdentity`, next.
 
-The key above is the same for every caller. On a server that authenticates them, put the caller in the key — a hash of the token's issuer and subject, never the raw subject (see Caveats, *Personal data*).
+### Per-user data
+
+2026-07-28 has no sessions, so whom a value belongs to has to come from the request. `TMCPIdentity` (in `MCPConnect.Storage`) derives it, with one rule for every tool:
+
+| Deployment | Owner key (`TMCPIdentity.TryUserKey`) |
+|---|---|
+| STDIO | `default` (`MCP_OWNER_DEFAULT`): the client launched the process for one user. With `UseFileTree` what they set survives a restart |
+| HTTP, a token an OAuth validator or an `IAuthTokenConfig` validator accepted, with a subject | `u_` and the SHA-256 of issuer and subject: one owner per person, the same in every MCP client and across a change of scopes |
+| HTTP, the static shared token (`IAuthTokenConfig.SetToken`) | **none**: a gate, not an identity |
+| HTTP, an accepted token without a subject | **none** |
+| HTTP, nobody authenticated | **none** |
+
+With no owner `TryUserKey` answers `False`, and nothing may be stored per user: a key shared by every anonymous caller would let any of them change everybody's data. Take the value from the request instead (an argument, a header, the URL the client was configured with), or answer a tool error.
+
+```pascal
+uses
+  JRPC.Core,                // TJRPCContext
+  MCPConnect.MCP.Response,  // TCallToolReply
+  MCPConnect.Storage;
+
+type
+  TVersionTools = class
+  private
+    [Context] FStorage: TMCPStorage;
+    [Context] FContext: TJRPCContext;
+  public
+    [McpTool('set_version', 'Remembers the Delphi version the user works with')]
+    function SetVersion([McpParam('version', 'The Delphi version')] const AVersion: string): TCallToolResult;
+  end;
+
+function TVersionTools.SetVersion(const AVersion: string): TCallToolResult;
+var
+  LKey: string;
+begin
+  // '<owner>:delphi.version', or no owner to keep it for
+  if not TMCPIdentity.TryItemKey(FContext, 'delphi.version', LKey) then
+    Exit(TCallToolReply.Fail('Preferences are kept per user: sign in to keep one'));
+
+  FStorage.Collection(MCP_COLLECTION_APP).Put(LKey, AVersion);
+  Result := TCallToolReply.Text('saved');
+end;
+```
+
+* **Layout.** One key per item in `MCP_COLLECTION_APP`, `<owner>:<item>`: `TryItemKey(Context, Item, Key)` builds it for the caller, `ItemKey(Owner, Item)` for an owner already known (`ItemKey(MCP_OWNER_DEFAULT, ...)` at the startup of a STDIO server, outside any request).
+* **One key per item, not one record per user,** when the items are set independently. The STDIO transport runs requests concurrently: two tools each reading a whole record, changing their part and writing it back lose one of the two writes. With one key per item, the last write of each item wins.
+* **The transport decides STDIO, not a missing token,** so an anonymous HTTP request can never fall back to `default`. A context with no transport request in it (a test calling the API directly) has no owner: it fails closed.
+* **`Authenticated` decides, never the token's presence.** The transport puts a `TMCPAccessToken` into every request, empty when nobody authenticated; the OAuth validators and an `IAuthTokenConfig` validator set `Authenticated` on the token they accept, the static shared token does not.
+* **Nothing personal in a key.** The owner is a hash, never the raw subject; the item name is stored as you wrote it, so it must not carry anything personal either.
+* **Give users a way to see and delete what is kept** — a `get_preferences` and a `clear_preferences` tool. On a hosted server it is personal data.
+* **Over memory, per-user entries count against `MaxEntries` for good** and are lost on restart: a hosted server that keeps them belongs on FileTree or NATS (see Caveats).
+
+`Demo/MCPServer` has a working pair, `set_preferences` / `get_preferences` (`TTodoPreferenceTools` in `MCPServer.Tools.pas`): over STDIO it keeps one record under `default:todo.preferences`; over HTTP the demo authenticates nobody, so both tools answer a tool error until OAuth, or a token validator that sets the subject, is configured.
+
+#### Per-user data and the response cache
+
+The cache partition (below) is a different rule from the owner, on purpose: `TMCPIdentity.PartitionKey` hashes the client id and the scope as well, because the handlers authorize on the grant. The owner is the person; the partition is the grant.
+
+The cache key is built from the request, and stored preferences are not in it. An operation whose answer depends on them must not be cached, or must be filtered out (`SetCacheFilter`), or must vary on them (`SetCacheVary`), reading them through the same key the tools write with:
+
+```pascal
+.SetCacheVary(TMCPCacheOperation.CallTool,
+  function (AContext: TJRPCContext; AParams: TRequestMetaParams): string
+  var
+    LKey: string;
+  begin
+    Result := '';
+    if TMCPIdentity.TryItemKey(AContext, 'delphi.version', LKey) then
+      AContext.FindContextDataAs<TMCPStorage>
+        .Collection(MCP_COLLECTION_APP).TryGet(LKey, Result);
+  end)
+```
 
 ### Near cache
 
@@ -240,7 +310,7 @@ The cache is separate from `SetCacheHints`: the hints tell **clients** how long 
 
 An entry is keyed by the operation, its generation, a *partition*, and a hash of the method, the params and the vary value. The params lose their `_meta` (progress token, log level, client capabilities) and, for the lists, their `cursor`: lists are paged after the cache, so every page is served from one stored whole list.
 
-The partition:
+The partition (`TMCPIdentity.PartitionKey`, except for a public policy):
 
 * **public** for a public policy — one entry for every caller;
 * **`anon`** for a request nobody authenticated, and for a request carrying the static shared token (`IAuthTokenConfig.SetToken`), which is a gate, not an identity;
@@ -345,4 +415,5 @@ FServer.Plugin.Configure<IStorageConfig>
 * **No identity, no cache.** An accepted token without a subject bypasses the cache; see [Who an entry is for](#who-an-entry-is-for).
 * **`server/discover` is cached per listen bit**, so a transport that cannot stream is never promised `listChanged`; see *`server/discover` and the listen bit* above.
 * **The store is part of what you trust** once OAuth uses it: whoever can write to it can plant signing keys. See [OAuth Caches](#oauth-caches).
-* **Personal data.** Anything stored per user is personal data on a hosted server: key it by a hash, never the raw subject, and give users a way to see and delete it.
+* **Personal data.** Anything stored per user is personal data on a hosted server: key it with `TMCPIdentity`, which hashes the subject, never by the raw subject, and give users a way to see and delete it. See [Per-user data](#per-user-data).
+* **No identity, no per-user data.** An anonymous HTTP request, one carrying only the static shared token, and an accepted token without a subject have no owner (`TryUserKey` answers `False`): store nothing for them.

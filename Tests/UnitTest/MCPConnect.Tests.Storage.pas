@@ -142,6 +142,8 @@ type
     [Test]
     procedure DifferentIssuersDoNotShare;
     [Test]
+    procedure IssuerSpellingsShareAnOwner;
+    [Test]
     procedure TheOwnerKeyHidesTheSubject;
 
     [Test]
@@ -662,6 +664,24 @@ begin
 
   Authenticate('https://two.example.com', '42');
   Assert.AreNotEqual(LFirst, UserKey);
+end;
+
+procedure TMCPIdentityTest.IssuerSpellingsShareAnOwner;
+var
+  LOwner, LPartition: string;
+begin
+  // The validator accepts both as one trusted issuer (TOAuthConfig.SameIssuer)
+  Authenticate('https://auth.example.com/realms/x', 'alice');
+  LOwner := UserKey;
+  LPartition := TMCPIdentity.PartitionKey(FContext);
+
+  Authenticate('HTTPS://Auth.Example.com/realms/x/', 'alice');
+  Assert.AreEqual(LOwner, UserKey, 'the owner');
+  Assert.AreEqual(LPartition, TMCPIdentity.PartitionKey(FContext), 'the partition');
+
+  // The path is not folded: it is case-sensitive in SameIssuer too
+  Authenticate('https://auth.example.com/realms/X', 'alice');
+  Assert.AreNotEqual(LOwner, UserKey);
 end;
 
 procedure TMCPIdentityTest.TheOwnerKeyHidesTheSubject;

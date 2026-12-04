@@ -100,9 +100,10 @@ begin
     // in whatever directory the client chose.
     // The response cache sits on the same store: server/discover and the
     // three lists are answered from it for five minutes; tools/call,
-    // resources/read and prompts/get are not cached. A hit skips every
-    // middleware inside the cache, so TDiagnosticMiddleware and TMCPMiddleware
-    // do not run on it: the _meta they add is the one stored with the entry.
+    // resources/read and prompts/get are not cached. The cache is the
+    // innermost universal middleware, so TDiagnosticMiddleware and
+    // TMCPMiddleware run on a hit too; only the typed middleware and the
+    // handler are skipped.
     .Plugin.Configure<IStorageConfig>
       .UseFileTree(ChangeFileExt(ParamStr(0), '.storage'))
       .EnableResponseCaching

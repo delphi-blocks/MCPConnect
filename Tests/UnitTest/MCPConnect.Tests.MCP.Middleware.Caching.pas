@@ -75,6 +75,16 @@ type
   end;
 
   /// <summary>
+  ///   A universal middleware that counts how often it runs, at whatever
+  ///   priority it is registered with.
+  /// </summary>
+  TCountingUniversalMiddleware = class(TMiddleware, IMCPMiddleware)
+  public
+    class var Runs: Integer;
+    function Handle(AContext: TMiddlewareContext; AParams: TRequestMetaParams; const AChain: TMCPChain): TBaseResult;
+  end;
+
+  /// <summary>
   ///   A server with the test features, and a way to drive a request through
   ///   the real transport handler.
   /// </summary>
@@ -195,6 +205,10 @@ type
 
     [Test]
     procedure TestAHitSkipsTypedMiddleware();
+    [Test]
+    procedure TestAHitRunsAnApplicationMiddleware();
+    [Test]
+    procedure TestAHitSkipsAMiddlewareInsideTheCache();
     [Test]
     procedure TestARefusedWriteStillAnswers();
     [Test]
@@ -365,6 +379,14 @@ begin
     ContentClass := TReadResourceResult(Result).Contents[0].ClassName;
 end;
 
+{ TCountingUniversalMiddleware }
+
+function TCountingUniversalMiddleware.Handle(AContext: TMiddlewareContext; AParams: TRequestMetaParams; const AChain: TMCPChain): TBaseResult;
+begin
+  Inc(Runs);
+  Result := AChain.Next(AContext, AParams);
+end;
+
 { TCountingListToolsMiddleware }
 
 function TCountingListToolsMiddleware.Handle(AContext: TMiddlewareContext;
@@ -390,6 +412,7 @@ begin
   TCacheResultProbe.OwnsItems := False;
   TCacheResultProbe.ContentClass := '';
   TCountingListToolsMiddleware.Runs := 0;
+  TCountingUniversalMiddleware.Runs := 0;
 end;
 
 procedure TCachingTestBase.TearDown;
@@ -1208,6 +1231,35 @@ begin
 
   Assert.AreEqual(1, TCountingListToolsMiddleware.Runs,
     'the universal cache wraps the typed chain, and a hit skips it');
+end;
+
+procedure TResponseCachingTest.TestAHitRunsAnApplicationMiddleware;
+begin
+  ConfigureServer();
+  // No priority: MW_PRIORITY_USER, below the cache, so it wraps it
+  FServer.Middleware.Add(TCountingUniversalMiddleware);
+  Storage.EnableResponseCaching.ApplyConfig;
+
+  Call('tools/list');
+  Call('tools/list');
+
+  Assert.AreEqual(Int64(1), Caching.Stats(TMCPCacheOperation.ListTools).Hits, 'the second call is a hit');
+  Assert.AreEqual(2, TCountingUniversalMiddleware.Runs,
+    'an application''s universal middleware runs on a hit too');
+end;
+
+procedure TResponseCachingTest.TestAHitSkipsAMiddlewareInsideTheCache;
+begin
+  ConfigureServer();
+  FServer.Middleware.Add(TCountingUniversalMiddleware, MW_PRIORITY_CACHING + 100);
+  Storage.EnableResponseCaching.ApplyConfig;
+
+  Call('tools/list');
+  Call('tools/list');
+
+  Assert.AreEqual(Int64(1), Caching.Stats(TMCPCacheOperation.ListTools).Hits, 'the second call is a hit');
+  Assert.AreEqual(1, TCountingUniversalMiddleware.Runs,
+    'a universal middleware above MW_PRIORITY_CACHING is inside the cache');
 end;
 
 procedure TResponseCachingTest.TestARefusedWriteStillAnswers;

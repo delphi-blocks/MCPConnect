@@ -200,6 +200,8 @@ The keys above are the same for every caller. To keep something per user, build 
 | HTTP, an accepted token without a subject | **none** |
 | HTTP, nobody authenticated | **none** |
 
+The issuer is hashed normalized (`TOAuthMetadataProvider.NormalizeIssuer`: no trailing slash, scheme and host in lower case, the path as is), because the token validator accepts all those spellings as one trusted issuer: the same person never gets a second owner from a second spelling. The partition hashes the issuer the same way. Treat the owner key as fixed — changing how it is computed orphans every stored value.
+
 With no owner `TryUserKey` answers `False`, and nothing may be stored per user: a key shared by every anonymous caller would let any of them change everybody's data. Take the value from the request instead (an argument, a header, the URL the client was configured with), or answer a tool error.
 
 ```pascal
@@ -322,10 +324,10 @@ The partition (`TMCPIdentity.PartitionKey`, except for a public policy):
 
 ### A hit skips the operation
 
-The cache is a universal middleware (`MW_PRIORITY_CACHING = 3500`). It wraps the operation's typed middleware chain and its handler, so a hit skips **both**:
+The cache is the innermost universal middleware (`MW_PRIORITY_CACHING = 9000`, above `MW_PRIORITY_USER`). Every universal middleware you register — with a priority of its own or none — wraps it and runs on every request, hit or miss: what it adds to a result is added again to the restored one, not served from the store. The cache in turn wraps the operation's typed middleware chain and its handler, so a hit skips:
 
 * every typed middleware of that operation (`IListToolsMiddleware`, `ICallToolMiddleware`, ...): one that audits, counts, or varies its answer per caller does not run on a hit;
-* every universal middleware (`IMCPMiddleware`) inside the cache: one whose priority is above `MW_PRIORITY_CACHING`, which includes one registered without a priority (`MW_PRIORITY_USER`, 5000). What it added to the result on the miss — a `_meta` entry, a timing — is served again from the store. Register it with a priority below 3500 to have it run on hits too;
+* a universal middleware (`IMCPMiddleware`) registered with a priority above `MW_PRIORITY_CACHING`, the only kind inside the cache. What it added to the result on the miss is served again from the store;
 * the handler's authorization. That is correct only while **the key captures everything the authorizer varies on**. The built-in authorizer decides on scopes, which the private partition hashes. A custom one (`Security.SetAuthorizer` / `SetAuthorizerClass`) may read any claim, header or the clock: add what it reads to the key with `SetCacheVary`, or leave the operation uncached. `ApplyConfig` logs a warning when a custom authorizer is installed and an enabled operation has no vary hook.
 
 The same holds for anything your tools read that the request does not carry — a user's stored preferences, the time of day. Filter those targets out, vary on them, or do not cache the operation.

@@ -48,11 +48,18 @@ uses
 
 const
   /// <summary>
-  ///   Among the universal IMCPMiddleware hooks, after the built-in ones (the
-  ///   last at 2300). It does not mean "after authorization": the operations
-  ///   authorize inside their own handlers, below every middleware.
+  ///   The innermost of the universal IMCPMiddleware hooks: above
+  ///   MW_PRIORITY_USER, so every universal middleware an application
+  ///   registers - with a priority of its own or none - wraps the cache and
+  ///   runs on a hit as well as on a miss. Only one registered above 9000 is
+  ///   inside it and skipped on a hit.
   /// </summary>
-  MW_PRIORITY_CACHING = 3500;
+  /// <remarks>
+  ///   It does not mean "after authorization": the operations authorize
+  ///   inside their own handlers, below every middleware, and a hit skips
+  ///   that.
+  /// </remarks>
+  MW_PRIORITY_CACHING = 9000;
 
   /// <summary>
   ///   Stamped into every stored value. A value carrying another one was

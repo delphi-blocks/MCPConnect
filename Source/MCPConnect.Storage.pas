@@ -278,6 +278,11 @@ type
   ///   the context: the transport puts one into every request, empty when
   ///   nobody authenticated. The static shared token (IAuthTokenConfig) does
   ///   not set it: it is a gate, and everybody holding it is the same caller.
+  ///
+  ///   The issuer is hashed in the form TOAuthMetadataProvider.NormalizeIssuer
+  ///   gives it, since the validator accepts every spelling SameIssuer folds
+  ///   (a trailing slash, the case of scheme and host) as one issuer: the
+  ///   same person must not get a second owner from a second spelling.
   /// </remarks>
   TMCPIdentity = record
   public
@@ -369,6 +374,7 @@ uses
   WalKey.Adapters.Neon,
 
   MCPConnect.MCP.Types.Base,
+  MCPConnect.Security.Jwks,
   MCPConnect.Transport.Base;
 
 { TMCPStorage }
@@ -489,7 +495,8 @@ begin
   // Not the client nor the scope: the same person in another client, or
   // with other scopes, keeps the same data
   AKey := MCP_OWNER_USER_PREFIX + THashSHA2.GetHashString(
-    LToken.Issuer + #10 + LToken.Subject, THashSHA2.TSHA2Version.SHA256);
+    TOAuthMetadataProvider.NormalizeIssuer(LToken.Issuer) + #10 + LToken.Subject,
+    THashSHA2.TSHA2Version.SHA256);
   Result := True;
 end;
 
@@ -536,7 +543,8 @@ begin
     Exit('');
 
   Result := THashSHA2.GetHashString(
-    LToken.Issuer + #10 + LToken.Subject + #10 + LToken.ClientId + #10 + LToken.Scope,
+    TOAuthMetadataProvider.NormalizeIssuer(LToken.Issuer) + #10 + LToken.Subject + #10 +
+    LToken.ClientId + #10 + LToken.Scope,
     THashSHA2.TSHA2Version.SHA256).Substring(0, MCP_PARTITION_LENGTH);
 end;
 

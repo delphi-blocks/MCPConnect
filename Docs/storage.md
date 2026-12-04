@@ -1,0 +1,172 @@
+# Storage and Response Caching
+
+MCPConnect can give a server one key-value store, shared by the library and the application, and build a server-side response cache on it: a repeated `tools/list`, `server/discover` or (when you ask for it) `resources/read` is answered from the store instead of running the operation again.
+
+::: warning Provisional
+This page documents a feature still under development on the `feature/mcp-2026-07-28` branch. Names and signatures may still change before release. The design rationale lives in `.docs/Storage/Storage Plan.md`.
+:::
+
+The store is [WalKey](https://github.com/paolo-rossi/WalKey) (`Libs/WalKey`): MCPConnect writes no store code of its own, it wires WalKey's stores and wrappers.
+
+## Quick Start
+
+```pascal
+uses
+  MCPConnect.Configuration.Storage;
+
+FServer.Plugin.Configure<IStorageConfig>
+  .UseMemory
+  .EnableResponseCaching
+.ApplyConfig;
+```
+
+That is a bounded in-process store and the default cache policies: `server/discover` and the three lists cached for five minutes, `resources/read`, `prompts/get` and `tools/call` not cached at all.
+
+Configure `IStorageConfig` once, then call `ApplyConfig`. `ApplyConfig` builds the store and the cache **once**; a second call changes nothing.
+
+## The Store
+
+| Call | Store | Notes |
+|---|---|---|
+| `UseMemory` (default) | `TKVMemoryStore` | In process, lost on restart. Bounded by `SetMaxEntries` (default 10,000) |
+| `UseFileTree(Path)` | `TKVFileTreeStore` | One folder per collection, one file per entry. The root must be **dedicated** (see below) |
+| `UseNull` | `TKVNullStore` | Keeps nothing; every read misses |
+| `SetStore(AStore)` | anything implementing `IKeyValue` | NATS, or a wrapper stack you built. Taken as it is; it must be thread-safe (wrap it in `TKVThreadSafeWrapper` when in doubt) |
+
+Every collection MCPConnect writes is put under a prefix, `mcpconnect` by default: the cache lands in `mcpconnect_cache`, its generations in `mcpconnect_cache-gen`, and so on. `SetKeyPrefix` changes it.
+
+### Reaching the store from a tool
+
+`ApplyConfig` hands the store, as a `TMCPStorage`, to the server's middleware list, which owns it and publishes it into every request context. A tool takes it with `[Context]`:
+
+```pascal
+TPrefsTools = class
+private
+  [Context] FStorage: TMCPStorage;
+public
+  [McpTool('set_version', 'Remembers the Delphi version you use')]
+  function SetVersion(const version: string): string;
+end;
+
+function TPrefsTools.SetVersion(const version: string): string;
+begin
+  FStorage.Collection(MCP_COLLECTION_APP).Put('default:delphi.version', version);
+  Result := 'saved';
+end;
+```
+
+`Collection(Name)` is a view of one collection; `Typed<T>(Name)` reads and writes Delphi types through Neon, with the same JSON shape as every other MCP payload. `IStorageConfig.Storage` answers the same object outside a request.
+
+### Near cache
+
+`SetNearCache(MaxAgeSeconds, MaxEntries)` puts WalKey's `TKVNearCacheWrapper` over the store: an in-process copy of what was read, invalidated through the store's watch. It is for a remote store such as NATS and pointless over memory. The store must be watchable: `ApplyConfig` opens a watch on it to make sure, and refuses `FileTree` and `Null` with an error naming the backend.
+
+## Response Caching
+
+### What is cached by default
+
+| Operation | Default | TTL (s) | Scope |
+|---|---|---|---|
+| `server/discover` | on | 300 | public, one entry per *listen bit* (below) |
+| `tools/list` | on | 300 | private |
+| `resources/list` | on | 300 | private |
+| `prompts/list` | on | 300 | private |
+| `resources/read` | **off** | 60 when enabled | private only |
+| `prompts/get` | **off** | | private only |
+| `tools/call` | **off** | | private only |
+
+`resources/templates/list`, `completion/complete` and `subscriptions/listen` are never cached.
+
+```pascal
+FServer.Plugin.Configure<IStorageConfig>
+  .UseMemory
+  .EnableResponseCaching
+  // resources/read for a minute, but only the static docs
+  .SetCachePolicy(TMCPCacheOperation.ReadResource, 60)
+  .SetCacheFilter(TMCPCacheOperation.ReadResource,
+    function (AContext: TJRPCContext; AParams: TRequestMetaParams;
+      const ATarget: string): Boolean
+    begin
+      Result := ATarget.StartsWith('doc://');
+    end)
+  // tools/call only for tools without side effects
+  .EnableToolCallCaching(['get_weather', 'search_docs'], 30)
+.ApplyConfig;
+```
+
+* `SetCachePolicy(Operation, TTLSeconds, Scope)` — a TTL of 0 turns the operation off. Setting a policy turns response caching on.
+* `SetCacheFilter(Operation, Filter)` — which targets are cached: the tool or prompt name, the resource uri, `''` for the lists.
+* `SetCacheVary(Operation, Vary)` — a string added to the key, for what the answer depends on that the request does not say.
+* `EnableToolCallCaching(Names, TTL)` / `EnablePromptGetCaching(Names, TTL)` — the two opt-ins; an empty list means every tool (prompt).
+
+The cache is separate from `SetCacheHints`: the hints tell **clients** how long they may keep an answer, the policy tells the **server**. A `public` hint never makes the server share an entry across callers.
+
+### Who an entry is for
+
+An entry is keyed by the operation, its generation, a *partition*, and a hash of the method, the params and the vary value. The params lose their `_meta` (progress token, log level, client capabilities) and, for the lists, their `cursor`: lists are paged after the cache, so every page is served from one stored whole list.
+
+The partition:
+
+* **public** for a public policy — one entry for every caller;
+* **`anon`** for a request nobody authenticated, and for a request carrying the static shared token (`IAuthTokenConfig.SetToken`), which is a gate, not an identity;
+* a hash of **issuer, subject, client id and scope** for a token an OAuth validator, or an `IAuthTokenConfig` validator, accepted.
+
+**No identity, no cache.** A token that was accepted but carries no subject is not cached at all (counted in `Bypasses`): its caller cannot be told apart from any other.
+
+`ScopePublic` is refused for `tools/call`, `resources/read` and `prompts/get`: they authorize each caller, and a shared entry would answer everybody with the first caller's result. A list may be made public only when it is the same for every caller — the tool list is filtered by the authorizer, so think twice.
+
+### A hit skips the operation
+
+The cache is a universal middleware (`MW_PRIORITY_CACHING = 3500`). It wraps the operation's typed middleware chain and its handler, so a hit skips **both**:
+
+* every typed middleware of that operation (`IListToolsMiddleware`, `ICallToolMiddleware`, ...): one that audits, counts, or varies its answer per caller does not run on a hit;
+* the handler's authorization. That is correct only while **the key captures everything the authorizer varies on**. The built-in authorizer decides on scopes, which the private partition hashes. A custom one (`Security.SetAuthorizer` / `SetAuthorizerClass`) may read any claim, header or the clock: add what it reads to the key with `SetCacheVary`, or leave the operation uncached. `ApplyConfig` logs a warning when a custom authorizer is installed and an enabled operation has no vary hook.
+
+The same holds for anything your tools read that the request does not carry — a user's stored preferences, the time of day. Filter those targets out, vary on them, or do not cache the operation.
+
+### `server/discover` and the listen bit
+
+A discovery result says nothing about the caller, but it does depend on the request: `listChanged` is promised only where the transport could hold a `subscriptions/listen` stream open. Discover is therefore cached publicly **per listen bit** — a streaming and a non-streaming transport get two entries — so a client is never promised notifications its transport cannot deliver.
+
+### What is never stored
+
+* an MRTR retry (`inputResponses` or `requestState` in the params): neither looked up nor stored;
+* an `input_required` result;
+* a `tools/call` result with `isError: true`;
+* a result of any request that emitted a notification on the way (progress, log, ...): a hit would not repeat it;
+* a result whose class is not exactly the policy's result class.
+
+### Invalidation
+
+Invalidation is by **generation**: every key carries the current generation of its operation, and invalidating writes a new one, so the old entries are never read again and leave by TTL.
+
+The hook is the call the application already makes for clients: `IMCPConfig.Subscriptions`.
+
+| You call | The cache invalidates |
+|---|---|
+| `Subscriptions.ToolsChanged` | `tools/list`, `tools/call`, `server/discover` |
+| `Subscriptions.ResourcesChanged` | `resources/list`, `resources/read`, `server/discover` |
+| `Subscriptions.PromptsChanged` | `prompts/list`, `prompts/get`, `server/discover` |
+| `Subscriptions.ResourceUpdated(uri)` | the reads of that uri only, registered or not |
+
+Registering or unregistering a tool, resource or prompt at runtime already raises the matching `...Changed`, so it invalidates too. `server/discover` follows every list, since it reports which features exist at all.
+
+A change nobody announces is served stale until its TTL runs out — the same contract clients already have. To invalidate by hand, take `TMCPResponseCaching` with `[Context]` (or `IStorageConfig.Caching`) and call `InvalidateLists`, `Invalidate(Operation)`, `InvalidateResource(Uri)` or `InvalidateAll`.
+
+### Nothing the cache does fails a request
+
+A store that refuses a write, a stored value that does not read back, a generation that cannot be fetched, a filter or vary hook that raises: each is counted in `Errors`, logged as a warning, and the request goes on as a miss or a pass-through.
+
+### Statistics and metrics
+
+`TMCPResponseCaching.Stats` answers `Hits`, `Misses`, `Stores`, `Bypasses`, `Errors` and, over a memory store, the store's `Evictions`; `Stats(Operation)` answers one operation. The counters are mirrored into `MCPConnect.Metrics` on the `mcpconnect` meter — `cache.hits`, `cache.misses`, `cache.stores`, `cache.bypasses`, `cache.errors`, labelled by `operation` — with two gauges over a memory store, `cache.evictions` and `storage.entries`. A cache that keeps evicting live entries is undersized.
+
+## Caveats
+
+* **A `FileTree` root must be dedicated to the store.** `DestroyAll` on a FileTree store deletes every folder under its root, whoever put it there.
+* **Names on disk.** Collection folders stay readable (`mcpconnect_cache`); keys longer than 64 characters, or with characters outside `[a-z0-9-_.]`, are stored as `h_<sha256>`. Cache keys always are. That is expected, and no sanitization strategy is needed.
+* **Two servers over one store need a prefix each** (`SetKeyPrefix`). With the default prefix they share the cache and the application collection.
+* **A memory store is bounded, and entries without a TTL are never evicted.** Cache entries always carry a TTL; application data usually does not. When `MaxEntries` is filled by entries without a TTL, every new key is refused — cache writes included (counted, never raised), and your own writes with `EKVStoreError`. Size the limit for your data plus the cache. Data kept in a memory store is also lost on restart: a hosted server that keeps per-user data belongs on FileTree or NATS.
+* **On WalKey, `Supports` is an intent, not a guarantee.** WalKey does not forward capabilities through wrappers, and some wrappers declare one they can honour only when the store under them has it. Check capabilities on `TMCPStorage.Raw`, never on the prefixed `Store`, and be ready for `EKVStoreError` from the call itself.
+* **No background culler.** The memory store sheds expired entries on its own as it is written to; a FileTree store keeps expired files (they read as misses) until you call `TMCPStorage.Cull` from your own timer.
+* **Personal data.** Anything stored per user is personal data on a hosted server: key it by a hash, never the raw subject, and give users a way to see and delete it.

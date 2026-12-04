@@ -125,6 +125,7 @@
         <DCCReference Include="..\..\Source\MCPConnect.Configuration.Legacy.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Configuration.MCP.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Configuration.Neon.pas"/>
+        <DCCReference Include="..\..\Source\MCPConnect.Configuration.Storage.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Content.Writers.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Content.Writers.RTL.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.JRPC.Middleware.pas"/>
@@ -138,6 +139,7 @@
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Middleware.Headers.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Middleware.RequestMeta.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Middleware.OAuth.pas"/>
+        <DCCReference Include="..\..\Source\MCPConnect.MCP.Middleware.Caching.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Server.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Server.Api.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Types.Base.pas"/>

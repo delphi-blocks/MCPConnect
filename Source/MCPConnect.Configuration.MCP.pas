@@ -1359,6 +1359,17 @@ type
     /// </summary>
     FPending: set of TMCPChangedKind;
 
+    /// <summary>
+    ///   The server-side response cache, told about every change announced
+    ///   here. nil unless IStorageConfig turned response caching on.
+    /// </summary>
+    /// <remarks>
+    ///   Unsafe, so no reference is counted: the middleware list owns the
+    ///   cache and frees it before this section at shutdown, and the cache
+    ///   clears this field from its destructor.
+    /// </remarks>
+    [Unsafe] FCacheInvalidation: IMCPCacheInvalidation;
+
     function GetMaxSubscriptions: Integer;
     procedure SetMaxSubscriptions(const AValue: Integer);
 
@@ -1416,6 +1427,19 @@ type
     property KeepAliveInterval: Integer read FKeepAliveInterval write FKeepAliveInterval;
 
     /// <summary>
+    ///   The server-side response cache the four publishers below also
+    ///   invalidate, so that one call keeps both the listening clients and the
+    ///   cache right. nil, the default, invalidates nothing.
+    /// </summary>
+    /// <remarks>
+    ///   Set by IStorageConfig when response caching is on, and cleared by the
+    ///   cache itself when it is destroyed. Not reference counted (see the
+    ///   field). Set it at startup only: it is not synchronised with requests
+    ///   in flight.
+    /// </remarks>
+    property CacheInvalidation: IMCPCacheInvalidation read FCacheInvalidation write FCacheInvalidation;
+
+    /// <summary>
     ///   Tells every subscription that does not want AUri to say so, and every
     ///   one that does that it should read it again.
     /// </summary>
@@ -1425,6 +1449,10 @@ type
     ///   under the exact uri the client subscribed to; see
     ///   TSubscriptionFilter.WantsResource for why a sub-resource is not a
     ///   match.
+    ///
+    ///   The response cache (CacheInvalidation) is told first, whether or not
+    ///   AUri is registered: a resource that was unregistered and then
+    ///   announced must still stop being served from the cache.
     /// </remarks>
     procedure ResourceUpdated(const AUri: string);
 
@@ -3667,6 +3695,12 @@ begin
   if AUri.IsEmpty then
     Exit;
 
+  // Before the guard below: that guard is about what may be *said* to a
+  // client, and invalidating says nothing. A uri that is not registered (any
+  // more, or served by a template) may still have reads in the cache.
+  if Assigned(FCacheInvalidation) then
+    FCacheInvalidation.ResourceChanged(AUri);
+
   // Only a uri this server serves can have changed. A subscription names
   // concrete uris, so one that is not registered was never subscribable, and
   // announcing it would tell a client about something it cannot read.
@@ -3681,16 +3715,27 @@ end;
 
 procedure TMCPSubscriptionsConfig.ToolsChanged;
 begin
+  // The cache first: a client told about the change re-fetches at once, and
+  // must not be answered from what the change made stale
+  if Assigned(FCacheInvalidation) then
+    FCacheInvalidation.ToolsChanged;
+
   Publish(TMCPNotification.ToolListChanged);
 end;
 
 procedure TMCPSubscriptionsConfig.PromptsChanged;
 begin
+  if Assigned(FCacheInvalidation) then
+    FCacheInvalidation.PromptsChanged;
+
   Publish(TMCPNotification.PromptListChanged);
 end;
 
 procedure TMCPSubscriptionsConfig.ResourcesChanged;
 begin
+  if Assigned(FCacheInvalidation) then
+    FCacheInvalidation.ResourcesChanged;
+
   Publish(TMCPNotification.ResourceListChanged);
 end;
 

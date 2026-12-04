@@ -34,6 +34,7 @@ uses
   MCPConnect.Configuration.Core in '..\..\Source\MCPConnect.Configuration.Core.pas',
   MCPConnect.Configuration.MCP in '..\..\Source\MCPConnect.Configuration.MCP.pas',
   MCPConnect.Configuration.Neon in '..\..\Source\MCPConnect.Configuration.Neon.pas',
+  MCPConnect.Configuration.Storage in '..\..\Source\MCPConnect.Configuration.Storage.pas',
   MCPConnect.JRPC.Middleware in '..\..\Source\MCPConnect.JRPC.Middleware.pas',
   MCPConnect.MCP.Attributes in '..\..\Source\MCPConnect.MCP.Attributes.pas',
   MCPConnect.MCP.Authorization in '..\..\Source\MCPConnect.MCP.Authorization.pas',
@@ -42,6 +43,7 @@ uses
   MCPConnect.MCP.Middleware.Headers in '..\..\Source\MCPConnect.MCP.Middleware.Headers.pas',
   MCPConnect.MCP.Middleware.RequestMeta in '..\..\Source\MCPConnect.MCP.Middleware.RequestMeta.pas',
   MCPConnect.MCP.Middleware.OAuth in '..\..\Source\MCPConnect.MCP.Middleware.OAuth.pas',
+  MCPConnect.MCP.Middleware.Caching in '..\..\Source\MCPConnect.MCP.Middleware.Caching.pas',
   MCPConnect.MCP.Invoker in '..\..\Source\MCPConnect.MCP.Invoker.pas',
   MCPConnect.MCP.Types.Prompts in '..\..\Source\MCPConnect.MCP.Types.Prompts.pas',
   MCPConnect.MCP.Types.Resources in '..\..\Source\MCPConnect.MCP.Types.Resources.pas',
@@ -124,6 +126,8 @@ uses
   MCPConnect.Tests.Metrics.Otlp in 'MCPConnect.Tests.Metrics.Otlp.pas',
   MCPConnect.Tests.MCP.ToolCall in 'MCPConnect.Tests.MCP.ToolCall.pas',
   MCPConnect.Tests.Storage in 'MCPConnect.Tests.Storage.pas',
+  MCPConnect.Tests.Storage.Configuration in 'MCPConnect.Tests.Storage.Configuration.pas',
+  MCPConnect.Tests.MCP.Middleware.Caching in 'MCPConnect.Tests.MCP.Middleware.Caching.pas',
   MCPConnect.Tests.Types.RoundTrip in 'MCPConnect.Tests.Types.RoundTrip.pas',
   MCPConnect.Tests.Client in 'MCPConnect.Tests.Client.pas';
 

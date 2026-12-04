@@ -1104,6 +1104,47 @@ type
     property IsAssigned: Boolean read FAssigned;
   end;
 
+  /// <summary>
+  ///   What the server-side response cache is told when the application
+  ///   announces a change through IMCPConfig.Subscriptions.
+  /// </summary>
+  /// <remarks>
+  ///   Declared here, and not in the caching unit, so that the subscriptions
+  ///   section can hold one without its unit (and every consumer of IMCPConfig)
+  ///   compiling against the storage layer. Implemented by
+  ///   TMCPResponseCaching (MCPConnect.MCP.Middleware.Caching), which does not
+  ///   count references: the server's middleware list owns it.
+  /// </remarks>
+  IMCPCacheInvalidation = interface
+    ['{61AA0B58-2973-4CBE-8150-CF5564885E6E}']
+
+    /// <summary>
+    ///   The tool list changed: cached tools/list, tools/call and
+    ///   server/discover answers are stale.
+    /// </summary>
+    procedure ToolsChanged;
+
+    /// <summary>
+    ///   The resource list changed: cached resources/list, resources/read
+    ///   and server/discover answers are stale.
+    /// </summary>
+    procedure ResourcesChanged;
+
+    /// <summary>
+    ///   The prompt list changed: cached prompts/list, prompts/get and
+    ///   server/discover answers are stale.
+    /// </summary>
+    procedure PromptsChanged;
+
+    /// <summary>
+    ///   The content of one resource changed: cached reads of AUri are stale.
+    /// </summary>
+    /// <param name="AUri">
+    ///   The uri as clients read it, registered or not.
+    /// </param>
+    procedure ResourceChanged(const AUri: string);
+  end;
+
 
   /// <summary>
   ///   The result returned by the server for a server/discover request.

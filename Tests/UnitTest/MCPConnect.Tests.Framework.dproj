@@ -137,6 +137,7 @@
         <DCCReference Include="..\..\Source\MCPConnect.Configuration.Core.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Configuration.MCP.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Configuration.Neon.pas"/>
+        <DCCReference Include="..\..\Source\MCPConnect.Configuration.Storage.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.JRPC.Middleware.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Attributes.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Authorization.pas"/>
@@ -145,6 +146,7 @@
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Middleware.Headers.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Middleware.RequestMeta.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Middleware.OAuth.pas"/>
+        <DCCReference Include="..\..\Source\MCPConnect.MCP.Middleware.Caching.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Invoker.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Response.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Types.Prompts.pas"/>
@@ -227,6 +229,8 @@
         <DCCReference Include="MCPConnect.Tests.Metrics.Otlp.pas"/>
         <DCCReference Include="MCPConnect.Tests.MCP.ToolCall.pas"/>
         <DCCReference Include="MCPConnect.Tests.Storage.pas"/>
+        <DCCReference Include="MCPConnect.Tests.Storage.Configuration.pas"/>
+        <DCCReference Include="MCPConnect.Tests.MCP.Middleware.Caching.pas"/>
         <DCCReference Include="MCPConnect.Tests.Types.RoundTrip.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.pas"/>
         <BuildConfiguration Include="Base">

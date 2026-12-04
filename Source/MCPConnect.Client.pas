@@ -1369,7 +1369,7 @@ begin
       Result.TtlMs := UInt64(TJSONNumber(LTtl).AsInt64);
 
     LScope := AValue.GetValue('cacheScope');
-    if LScope is TJSONString then
+    if IsJSONString(LScope) then
     begin
       if SameText(LScope.Value, 'public') then
         Result.CacheScope := TCacheScope.ScopePublic
@@ -1399,7 +1399,7 @@ begin
       TNeon.JSONToObject(Result.ResultMeta, TJSONObject(LMeta), MCPNeonConfig);
 
     LDescription := AValue.GetValue('description');
-    if LDescription is TJSONString then
+    if IsJSONString(LDescription) then
       Result.Description := TJSONString(LDescription).Value;
 
     LMessages := AValue.GetValue('messages');
@@ -1421,7 +1421,7 @@ var
 begin
   LRole := TRole.Assistant;
   LRoleValue := AValue.GetValue('role');
-  if (LRoleValue is TJSONString) and SameText(LRoleValue.Value, 'user') then
+  if IsJSONString(LRoleValue) and SameText(LRoleValue.Value, 'user') then
     LRole := TRole.User;
 
   LContentValue := AValue.GetValue('content');

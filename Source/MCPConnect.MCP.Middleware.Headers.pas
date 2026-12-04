@@ -341,7 +341,7 @@ begin
     Exit;
 
   LValue := AObject.GetValue(AName);
-  if LValue is TJSONString then
+  if IsJSONString(LValue) then
     Result := TJSONString(LValue).Value;
 end;
 
@@ -426,12 +426,8 @@ class function TMCPRequestHeadersMiddleware.SameScalar(AValue: TJSONValue;
 var
   LNumber: Double;
 begin
-  if AValue is TJSONString then
-    Exit(TJSONString(AValue).Value = AHeader);
-
-  if AValue is TJSONBool then
-    Exit(SameText(BoolToStr(TJSONBool(AValue).AsBoolean, True), AHeader));
-
+  // The number before the string: up to Delphi 12 TJSONNumber descends from
+  // TJSONString, and would be compared as text
   if AValue is TJSONNumber then
   begin
     // Numerically, so that a client sending "42" for a body carrying 42.0 is
@@ -440,6 +436,12 @@ begin
       Exit(False);
     Exit(SameValue(LNumber, TJSONNumber(AValue).AsDouble));
   end;
+
+  if AValue is TJSONString then
+    Exit(TJSONString(AValue).Value = AHeader);
+
+  if AValue is TJSONBool then
+    Exit(SameText(BoolToStr(TJSONBool(AValue).AsBoolean, True), AHeader));
 
   // Objects, arrays and anything else cannot be mirrored into a header at all
   Result := False;

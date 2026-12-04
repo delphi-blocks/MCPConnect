@@ -515,7 +515,7 @@ begin
     begin
       // Every shape of the enum schema carries string values. EnumAsInt writes
       // numbers, which a client could render but this schema cannot declare
-      if not (LOptions.Items[LIndex] is TJSONString) then
+      if not IsJSONString(LOptions.Items[LIndex]) then
         raise EMCPException.CreateFmt(SMCPElicitChoiceNotStringFmt, [AType.Name]);
 
       Result[LIndex] := LOptions.Items[LIndex].Value;
@@ -803,7 +803,7 @@ begin
       if LType is TJSONArray then
         // A Nullable<T> renders as a union: ["string", "null"]
         LRejected := 'a union of types'
-      else if not (LType is TJSONString) then
+      else if not IsJSONString(LType) then
         LRejected := 'no type'
       else
       begin

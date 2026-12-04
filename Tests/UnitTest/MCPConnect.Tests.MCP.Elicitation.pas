@@ -20,6 +20,7 @@ uses
   DUnitX.TestFramework,
 
   Neon.Core.Attributes,
+  Neon.Core.Persistence,
   Neon.Core.Nullables,
   Neon.Core.Persistence.JSON.Schema,
 
@@ -139,6 +140,8 @@ type
     procedure TestMultiChoiceNeedsASetType_Raises;
     [Test]
     procedure TestTypeWithoutOptions_Raises;
+    [Test]
+    procedure TestIntegerEnumOptions_Raise;
   end;
 
   /// <summary>
@@ -532,6 +535,22 @@ begin
       FSchema.AddEnum<Integer>('nope', 'Nope');
     end,
     EMCPException, 'A choice takes its options from an enumerated type');
+end;
+
+procedure TMCPPrimitiveSchemaTest.TestIntegerEnumOptions_Raise;
+begin
+  // EnumAsInt makes Neon list the options as numbers, which no shape of the
+  // elicitation enum schema can declare. Up to Delphi 12 a TJSONNumber is also
+  // a TJSONString, so this is the guard a bare "is TJSONString" let through
+  FSchema.Config := MCPNeonConfig.SetEnumAsInt(True);
+  FSchema.AddEnum<TTestLang>('lang', 'Language');
+
+  Assert.WillRaise(
+    procedure
+    begin
+      PropertyJson('lang').Free;
+    end,
+    EMCPException, 'Integer enum options are not strings');
 end;
 
 procedure TMCPPrimitiveSchemaTest.TestMultiChoiceNeedsASetType_Raises;

@@ -639,11 +639,13 @@ end;
 class function TMCPInFlightRequests.KeyOf(AId: TJSONValue): string;
 begin
   // The two halves have to agree: a TJRPCID renders a number without quotes
-  // and a string as its bare value, which is what this reads off the JSON
-  if AId is TJSONString then
-    Result := 's:' + TJSONString(AId).Value
-  else if AId is TJSONNumber then
+  // and a string as its bare value, which is what this reads off the JSON.
+  // The number is tested first: up to Delphi 12 TJSONNumber descends from
+  // TJSONString, and 7 would be filed as "7".
+  if AId is TJSONNumber then
     Result := 'n:' + TJSONNumber(AId).ToJSON
+  else if AId is TJSONString then
+    Result := 's:' + TJSONString(AId).Value
   else
     Result := '';
 end;
@@ -1172,7 +1174,7 @@ begin
   LParams := TCancelledNotificationParams.Create;
   try
     LParams.RequestId := LRequestId.Clone as TJSONValue;
-    if LReason is TJSONString then
+    if IsJSONString(LReason) then
       LParams.Reason := TJSONString(LReason).Value;
 
     // The request first, the hook second: a hook that takes its time must not
@@ -1251,7 +1253,7 @@ begin
 
   LName := '';
   var LLevelValue := TJSONObject(LParams).GetValue('level');
-  if LLevelValue is TJSONString then
+  if IsJSONString(LLevelValue) then
     LName := TJSONString(LLevelValue).Value;
 
   if not MCPLogLevelFromName(LName, LLevel) then

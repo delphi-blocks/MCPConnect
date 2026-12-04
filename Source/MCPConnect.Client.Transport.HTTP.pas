@@ -649,7 +649,7 @@ begin
     LHeader.Path := APath + [LPair.JsonString.Value];
 
     LAnnotation := TJSONObject(LPair.JsonValue).GetValue(MCP_SCHEMA_HEADER_KEYWORD);
-    if (LAnnotation is TJSONString) and (TJSONString(LAnnotation).Value <> '') then
+    if IsJSONString(LAnnotation) and (TJSONString(LAnnotation).Value <> '') then
     begin
       LHeader.Name := TJSONString(LAnnotation).Value;
 
@@ -774,7 +774,7 @@ begin
       Exit;
 
     LName := TJSONObject(LParams).GetValue('name');
-    if not (LName is TJSONString) then
+    if not IsJSONString(LName) then
       Exit;
 
     LHeaders := ParamHeadersOf(TJSONString(LName).Value);

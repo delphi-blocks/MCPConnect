@@ -250,14 +250,14 @@ begin
 
   LType := ASchema.GetValue('type');
 
-  if LType is TJSONString then
+  if IsJSONString(LType) then
     Exit(TJSONString(LType).Value);
 
   // A Nullable<T> is rendered as a union with "null": the T is the type the
   // schema is about, and the null is the absence the caller already handles
   if LType is TJSONArray then
     for LEntry in TJSONArray(LType) do
-      if (LEntry is TJSONString) and (TJSONString(LEntry).Value <> 'null') then
+      if IsJSONString(LEntry) and (TJSONString(LEntry).Value <> 'null') then
         Exit(TJSONString(LEntry).Value);
 end;
 

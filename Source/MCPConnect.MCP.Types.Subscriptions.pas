@@ -1038,7 +1038,7 @@ begin
   if Assigned(LParams) then
   begin
     var LUriValue := LParams.GetValue('uri');
-    if Assigned(LUriValue) and (LUriValue is TJSONString) then
+    if Assigned(LUriValue) and IsJSONString(LUriValue) then
       LUri := TJSONString(LUriValue).Value;
   end;
 

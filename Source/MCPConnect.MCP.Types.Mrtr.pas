@@ -907,7 +907,7 @@ begin
     Exit;
 
   LType := LBlock.GetValue('type');
-  if LType is TJSONString then
+  if IsJSONString(LType) then
     Result := TJSONString(LType).Value;
 end;
 
@@ -1080,7 +1080,7 @@ begin
       Exit;
 
     LValue := TJSONObject(Raw).GetValue('method');
-    if not (LValue is TJSONString) then
+    if not IsJSONString(LValue) then
       Exit;
 
     Method := LValue.Value;

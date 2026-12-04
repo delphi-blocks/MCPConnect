@@ -1603,6 +1603,15 @@ function MCPLogLevelEmits(AMinimumLevel, AMessageLevel: TMCPLogLevel): Boolean;
 /// </summary>
 function MCPLogLevelFromName(const AName: string; out ALevel: TMCPLogLevel): Boolean;
 
+/// <summary>
+///   True when AValue is a JSON string, and only a string. Up to Delphi 12 the
+///   RTL declares TJSONNumber as a descendant of TJSONString, so a bare
+///   "is TJSONString" also admits numbers there; Delphi 13 made the two
+///   siblings. Use this wherever a number must not pass for a string, and test
+///   TJSONNumber first wherever both are handled.
+/// </summary>
+function IsJSONString(AValue: TJSONValue): Boolean;
+
 
 implementation
 
@@ -1618,6 +1627,11 @@ begin
     .SetMembers([TNeonMembers.Fields]);
 
   Result.GetSerializers.RegisterSerializer(TJSONValueSerializer);
+end;
+
+function IsJSONString(AValue: TJSONValue): Boolean;
+begin
+  Result := (AValue is TJSONString) and not (AValue is TJSONNumber);
 end;
 
 function MCPLogSeverity(ALevel: TMCPLogLevel): Integer;
@@ -1965,7 +1979,7 @@ begin
       LScopes := LScopes + [LItem.Value];
     Result := string.Join(' ', LScopes);
   end
-  else if LValue is TJSONString then
+  else if IsJSONString(LValue) then
     Result := LValue.Value;
 end;
 
@@ -3031,7 +3045,7 @@ end;
 class function TResourceContentsFactory.IsBlob(AValue: TJSONValue): Boolean;
 begin
   Result := (AValue is TJSONObject) and
-    (TJSONObject(AValue).GetValue('blob') is TJSONString);
+    IsJSONString(TJSONObject(AValue).GetValue('blob'));
 end;
 
 function TResourceContentsFactory.Build(const AType: TRttiType; AValue: TJSONValue): TObject;

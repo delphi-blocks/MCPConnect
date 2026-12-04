@@ -193,6 +193,17 @@ type
     destructor Destroy; override;
   end;
 
+  /// <summary>
+  ///   Builds the TPromptMessage&lt;T&gt; whose T matches the message's
+  ///   "content", through TToolContentFactory.ClassFor, so a decoded prompt
+  ///   keeps its text, image or resource. Named by [NeonItemFactory] on
+  ///   TGetPromptResult.Messages.
+  /// </summary>
+  TPromptMessageFactory = class(TCustomFactory)
+  public
+    function Build(const AType: TRttiType; AValue: TJSONValue): TObject; override;
+  end;
+
   TPromptMessages = class(TObjectList<TPromptMessageBase>)
   public
     function AddText(ARole: TRole; const AText: string): TTextContent;
@@ -230,6 +241,7 @@ type
     /// <summary>
     /// The MIME type of this resource, if known.
     /// </summary>
+    [NeonItemFactory(TPromptMessageFactory)]
     Messages: TPromptMessages;
   public
     constructor Create; overload;
@@ -256,6 +268,11 @@ type
   public
     constructor Create;
     destructor Destroy; override;
+
+    /// <summary>
+    ///   Makes Prompts own its items (see TCachedResult.AdoptItems).
+    /// </summary>
+    procedure AdoptItems; override;
 
     function AddPrompt(const AName, ADescription: string): TMCPPrompt;
   end;
@@ -336,6 +353,41 @@ destructor TListPromptsResult.Destroy;
 begin
   Prompts.Free;
   inherited;
+end;
+
+procedure TListPromptsResult.AdoptItems;
+begin
+  Prompts.OwnsObjects := True;
+end;
+
+{ TPromptMessageFactory }
+
+function TPromptMessageFactory.Build(const AType: TRttiType; AValue: TJSONValue): TObject;
+var
+  LContent: TJSONValue;
+  LClass: TToolContentClass;
+begin
+  LContent := nil;
+  if AValue is TJSONObject then
+    LContent := TJSONObject(AValue).GetValue('content');
+
+  // Neon reads "role" and "content" into what is built here; the generic
+  // constructor creates a Content of the right class for it to fill
+  LClass := TToolContentFactory.ClassFor(LContent);
+  if LClass = TTextContent then
+    Result := TPromptMessage<TTextContent>.Create
+  else if LClass = TImageContent then
+    Result := TPromptMessage<TImageContent>.Create
+  else if LClass = TAudioContent then
+    Result := TPromptMessage<TAudioContent>.Create
+  else if LClass = TResourceLink then
+    Result := TPromptMessage<TResourceLink>.Create
+  else if LClass = TEmbeddedResourceBlob then
+    Result := TPromptMessage<TEmbeddedResourceBlob>.Create
+  else if LClass = TEmbeddedResourceText then
+    Result := TPromptMessage<TEmbeddedResourceText>.Create
+  else
+    Result := TPromptMessage<TToolContent>.Create;
 end;
 
 { TPromptArgument }

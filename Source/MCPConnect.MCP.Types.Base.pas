@@ -284,6 +284,7 @@ type
     ClaimNotBefore = 'nbf';
   private
     FPayload: TJSONObject;
+    FAuthenticated: Boolean;
     function GetName: string;
     function GetEMail: string;
     function GetSubject: string;
@@ -396,6 +397,21 @@ type
     property IssuedAt: TDateTime read GetIssuedAt write SetIssuedAt;
     /// <summary>Not-before time ("nbf", UTC); 0 if the claim is absent.</summary>
     property NotBefore: TDateTime read GetNotBefore write SetNotBefore;
+
+    /// <summary>
+    ///   Whether a validator that identifies the caller accepted this token:
+    ///   an OAuth token validator, or an IAuthTokenConfig validator function
+    ///   or class.
+    /// </summary>
+    /// <remarks>
+    ///   Every request carries a token, empty when nobody authenticated, so
+    ///   its presence says nothing. The static shared token of
+    ///   IAuthTokenConfig.SetToken leaves this False: it is a gate, not an
+    ///   identity, since everybody holding it is the same caller. A True
+    ///   token may still carry no subject; code that needs one checks
+    ///   Subject as well.
+    /// </remarks>
+    property Authenticated: Boolean read FAuthenticated write FAuthenticated;
   end;
 
   /// <summary>
@@ -1024,6 +1040,18 @@ type
     TtlMs: UInt64;
   public
     constructor Create;
+
+    /// <summary>
+    ///   Makes the result own the items of its lists. A no-op here.
+    /// </summary>
+    /// <remarks>
+    ///   The four list results are built over the registries' own items, so
+    ///   their lists do not own them. A result decoded from JSON (a cache
+    ///   hit, a client reading a reply) holds items nobody else owns; called
+    ///   once after decoding, this hands them to the result, which frees them
+    ///   with itself.
+    /// </remarks>
+    procedure AdoptItems; virtual;
   end;
 
   /// <summary>
@@ -1434,6 +1462,51 @@ type
     function AddBlob(const AMime: string; ABlob: TStream): TContentList; overload;
   end;
 
+  TToolContentClass = class of TToolContent;
+
+  /// <summary>
+  ///   Builds the concrete TToolContent an item of a content list describes,
+  ///   so that Neon reads "text", "data" or "resource" into a class that has
+  ///   them. Neon has no type discriminator of its own: without this it
+  ///   builds the declared TToolContent and drops every member but "type".
+  /// </summary>
+  /// <remarks>
+  ///   Named by [NeonItemFactory] on the list member (TCallToolResult.Content),
+  ///   not on the item class: Neon takes the item factory from the member.
+  /// </remarks>
+  TToolContentFactory = class(TCustomFactory)
+  public
+    /// <summary>
+    ///   The class a content object's "type" (and, for an embedded resource,
+    ///   the presence of "resource.blob") asks for.
+    /// </summary>
+    /// <returns>
+    ///   nil for a type this library does not know.
+    /// </returns>
+    class function ClassFor(AValue: TJSONValue): TToolContentClass; static;
+
+    /// <summary>
+    ///   The ClassFor instance; a plain TToolContent for an unknown type, so
+    ///   the read keeps what it can instead of failing the whole result.
+    /// </summary>
+    function Build(const AType: TRttiType; AValue: TJSONValue): TObject; override;
+  end;
+
+  /// <summary>
+  ///   Builds TBlobResourceContents for an item carrying "blob", and
+  ///   TTextResourceContents otherwise. Named by [NeonItemFactory] on
+  ///   TReadResourceResult.Contents.
+  /// </summary>
+  TResourceContentsFactory = class(TCustomFactory)
+  public
+    /// <summary>
+    ///   Whether a resource contents object is the blob shape.
+    /// </summary>
+    class function IsBlob(AValue: TJSONValue): Boolean; static;
+
+    function Build(const AType: TRttiType; AValue: TJSONValue): TObject; override;
+  end;
+
   TMimeList = (Standard, Complete);
   TMimeEncoding = (Plain, Base64);
   TMCPMimeTypes = class
@@ -1773,6 +1846,7 @@ begin
   finally
     LPayload.Free;
   end;
+  FAuthenticated := ASource.Authenticated;
 end;
 
 procedure TMCPAccessToken.SetClaim(const AName: string; AValue: TJSONValue);
@@ -2862,6 +2936,69 @@ constructor TCachedResult.Create;
 begin
   inherited;
   CacheScope := TCacheScope.ScopePrivate;
+end;
+
+procedure TCachedResult.AdoptItems;
+begin
+end;
+
+{ TToolContentFactory }
+
+class function TToolContentFactory.ClassFor(AValue: TJSONValue): TToolContentClass;
+var
+  LType: string;
+  LResource: TJSONValue;
+begin
+  if not (AValue is TJSONObject) then
+    Exit(nil);
+
+  LType := TJSONObject(AValue).GetValue<string>('type', '');
+
+  if LType = MCP_CONTENT_TEXT then
+    Result := TTextContent
+  else if LType = MCP_CONTENT_IMAGE then
+    Result := TImageContent
+  else if LType = MCP_CONTENT_AUDIO then
+    Result := TAudioContent
+  else if LType = 'resource_link' then
+    Result := TResourceLink
+  else if LType = 'resource' then
+  begin
+    // One content type with two shapes: the embedded resource is text or blob
+    LResource := TJSONObject(AValue).GetValue('resource');
+    if TResourceContentsFactory.IsBlob(LResource) then
+      Result := TEmbeddedResourceBlob
+    else
+      Result := TEmbeddedResourceText;
+  end
+  else
+    Result := nil;
+end;
+
+function TToolContentFactory.Build(const AType: TRttiType; AValue: TJSONValue): TObject;
+var
+  LClass: TToolContentClass;
+begin
+  LClass := ClassFor(AValue);
+  if not Assigned(LClass) then
+    LClass := TToolContent;
+  Result := LClass.Create;
+end;
+
+{ TResourceContentsFactory }
+
+class function TResourceContentsFactory.IsBlob(AValue: TJSONValue): Boolean;
+begin
+  Result := (AValue is TJSONObject) and
+    (TJSONObject(AValue).GetValue('blob') is TJSONString);
+end;
+
+function TResourceContentsFactory.Build(const AType: TRttiType; AValue: TJSONValue): TObject;
+begin
+  if IsBlob(AValue) then
+    Result := TBlobResourceContents.Create
+  else
+    Result := TTextResourceContents.Create;
 end;
 
 { TMCPCacheHints }

@@ -749,7 +749,14 @@ begin
   else if Assigned(FValidatorClass) then
     Result := ValidateWithClass(AContext, AToken, AIdentity)
   else
-    Result := ConstantTimeEquals(AToken, FToken);
+    // The static token is a gate, not an identity: everybody holding it is
+    // the same caller, so it leaves Authenticated alone
+    Exit(ConstantTimeEquals(AToken, FToken));
+
+  // A validator tells callers apart (or may), so the token it accepts is an
+  // identity
+  if Result and Assigned(AIdentity) then
+    AIdentity.Authenticated := True;
 end;
 
 function TAuthTokenConfig.ValidateWithClass(AContext: TJRPCContext;

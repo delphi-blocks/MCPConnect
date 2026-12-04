@@ -124,6 +124,7 @@ uses
   MCPConnect.Tests.Metrics.Otlp in 'MCPConnect.Tests.Metrics.Otlp.pas',
   MCPConnect.Tests.MCP.ToolCall in 'MCPConnect.Tests.MCP.ToolCall.pas',
   MCPConnect.Tests.Storage in 'MCPConnect.Tests.Storage.pas',
+  MCPConnect.Tests.Types.RoundTrip in 'MCPConnect.Tests.Types.RoundTrip.pas',
   MCPConnect.Tests.Client in 'MCPConnect.Tests.Client.pas';
 
 var

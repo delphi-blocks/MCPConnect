@@ -73,6 +73,11 @@ type
     constructor Create;
     destructor Destroy; override;
 
+    /// <summary>
+    ///   Makes Tools own its items (see TCachedResult.AdoptItems).
+    /// </summary>
+    procedure AdoptItems; override;
+
     function ToJSON(APrettyPrint: Boolean = False): string;
   end;
 
@@ -86,7 +91,8 @@ type
    ///   Can be TextContent, ImageContent, AudioContent, ResourceLink, or
    ///   EmbeddedResource.
    /// </summary>
-	  Content: TContentList;
+    [NeonItemFactory(TToolContentFactory)]
+    Content: TContentList;
 
     /// <summary>
     ///   Structured content returned as a JSON object in the structuredContent
@@ -132,6 +138,11 @@ destructor TListToolsResult.Destroy;
 begin
   Tools.Free;
   inherited;
+end;
+
+procedure TListToolsResult.AdoptItems;
+begin
+  Tools.OwnsObjects := True;
 end;
 
 function TListToolsResult.ToJSON(APrettyPrint: Boolean = False): string;

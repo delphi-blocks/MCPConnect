@@ -175,6 +175,10 @@ type
     [Test]
     procedure TestValidatorDescribesTheCaller();
     [Test]
+    procedure TestValidatorMarksTheTokenAuthenticated();
+    [Test]
+    procedure TestStaticTokenIsNotAnIdentity();
+    [Test]
     procedure TestRefusingValidatorLeavesNoIdentity();
     [Test]
     procedure TestValidatorExceptionIsARefusal();
@@ -231,6 +235,7 @@ type
   public
     class var Subject: string;
     class var Reached: Boolean;
+    class var Authenticated: Boolean;
     procedure Handle(AContext: TMiddlewareContext; const AChain: TMiddlewareChain);
   end;
 
@@ -252,7 +257,10 @@ var
 begin
   Reached := True;
   if AContext.TryFind<TMCPAccessToken>(LIdentity) then
+  begin
     Subject := LIdentity.Subject;
+    Authenticated := LIdentity.Authenticated;
+  end;
 
   AChain.Next(AContext);
 end;
@@ -930,6 +938,36 @@ begin
 
   Assert.AreEqual(KnownOwner, TIdentityProbeMiddleware.Subject,
     'what the validator wrote is the identity of the request');
+end;
+
+procedure TAuthTokenMiddlewareTest.TestValidatorMarksTheTokenAuthenticated;
+begin
+  ConfigureServer();
+  FServer.Middleware.Add(TIdentityProbeMiddleware);
+  FServer.Plugin.Configure<IAuthTokenConfig>
+    .SetTokenValidatorClass(TKnownKeyValidator)
+  .ApplyConfig;
+
+  TIdentityProbeMiddleware.Authenticated := False;
+  Assert.AreEqual(HTTP_CODE_OK, SendWithHeader('Authorization', 'Bearer ' + KnownKey).Code);
+
+  Assert.IsTrue(TIdentityProbeMiddleware.Authenticated,
+    'a validator identifies the caller, so the token it accepts is an identity');
+end;
+
+procedure TAuthTokenMiddlewareTest.TestStaticTokenIsNotAnIdentity;
+begin
+  ConfigureServer();
+  FServer.Middleware.Add(TIdentityProbeMiddleware);
+  EnableToken(TAuthTokenLocation.Bearer);
+
+  TIdentityProbeMiddleware.Reached := False;
+  TIdentityProbeMiddleware.Authenticated := True;
+  Assert.AreEqual(HTTP_CODE_OK, SendWithHeader('Authorization', 'Bearer ' + Token).Code);
+
+  Assert.IsTrue(TIdentityProbeMiddleware.Reached);
+  Assert.IsFalse(TIdentityProbeMiddleware.Authenticated,
+    'everybody holding the shared token is the same caller');
 end;
 
 procedure TAuthTokenMiddlewareTest.TestRefusingValidatorLeavesNoIdentity;

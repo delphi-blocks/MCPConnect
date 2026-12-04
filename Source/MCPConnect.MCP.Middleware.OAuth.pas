@@ -658,6 +658,12 @@ begin
     Exit;
   end;
 
+  // An OAuth token names its caller: what tells the response cache and the
+  // per-user storage that this request has an identity, not just a token
+  var LIdentity := AContext.Find<TMCPAccessToken>;
+  if Assigned(LIdentity) then
+    LIdentity.Authenticated := True;
+
   AChain.Next(AContext);
 end;
 

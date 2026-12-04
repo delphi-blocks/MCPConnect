@@ -36,6 +36,7 @@ uses
 
   MCPConnect.Configuration.MCP,
   MCPConnect.Configuration.Auth,
+  MCPConnect.JRPC.Middleware,
   MCPConnect.Security.Token,
   MCPConnect.Transport.Base,
   MCPConnect.MCP.Types.Base,
@@ -171,6 +172,8 @@ type
     procedure TestRequestWithARejectedToken_ReportsInvalidToken;
     [Test]
     procedure TestRequestWithAnAcceptedToken_IsNotChallenged;
+    [Test]
+    procedure TestAcceptedToken_IsAuthenticated;
 
     [Test]
     procedure TestOptions_IsExemptFromTheTokenCheck;
@@ -276,6 +279,30 @@ begin
     Exit;
 
   Result := Challenge.Substring(LStart, LEnd - LStart);
+end;
+
+type
+  /// <summary>
+  ///   Sits after the OAuth check and records whether the request's token
+  ///   came out of it marked as an identity.
+  /// </summary>
+  TOAuthIdentityProbe = class(TMiddleware, ITransportMiddleware)
+  public
+    class var Reached: Boolean;
+    class var Authenticated: Boolean;
+    procedure Handle(AContext: TMiddlewareContext; const AChain: TMiddlewareChain);
+  end;
+
+procedure TOAuthIdentityProbe.Handle(AContext: TMiddlewareContext;
+  const AChain: TMiddlewareChain);
+var
+  LIdentity: TMCPAccessToken;
+begin
+  Reached := True;
+  if AContext.TryFind<TMCPAccessToken>(LIdentity) then
+    Authenticated := LIdentity.Authenticated;
+
+  AChain.Next(AContext);
 end;
 
 { TStubTokenValidator }
@@ -632,6 +659,20 @@ begin
   Assert.AreEqual('invalid_token', LOutcome.ChallengeParam('error'), LOutcome.Challenge);
   Assert.AreEqual('the stub validator did not accept this token',
     LOutcome.ChallengeParam('error_description'), LOutcome.Challenge);
+end;
+
+procedure TTransportOAuthTest.TestAcceptedToken_IsAuthenticated;
+begin
+  EnableOAuth;
+  FServer.Middleware.Add(TOAuthIdentityProbe);
+
+  TOAuthIdentityProbe.Reached := False;
+  TOAuthIdentityProbe.Authenticated := False;
+  Execute('POST', ResourcePath, 'Bearer ' + TStubTokenValidator.GoodToken);
+
+  Assert.IsTrue(TOAuthIdentityProbe.Reached, 'the probe sits after the OAuth check');
+  Assert.IsTrue(TOAuthIdentityProbe.Authenticated,
+    'an accepted OAuth token is an identity');
 end;
 
 procedure TTransportOAuthTest.TestRequestWithAnAcceptedToken_IsNotChallenged;

@@ -492,12 +492,13 @@ begin
 
   if ACursor.HasValue and TMCPCursor.TryDecode(AKind, ACursor.Value, LAfter) then
   begin
-    // Everything up to and including the key already sent. Extract and not
-    // Delete: these lists do not own their items - the registries do - but
-    // saying so at the call site is cheaper than trusting it.
+    // Everything up to and including the key already sent. Delete and not
+    // Extract: a live list does not own its items - the registries do - so
+    // Delete frees nothing there, but a list decoded from JSON owns them
+    // (TCachedResult.AdoptItems) and Extract would leak every dropped item.
     for LIndex := AList.Count - 1 downto 0 do
       if CompareStr(AKeyOf(AList[LIndex]), LAfter) <= 0 then
-        AList.Extract(AList[LIndex]);
+        AList.Delete(LIndex);
   end;
 
   if APageSize <= 0 then
@@ -509,8 +510,9 @@ begin
   // One page, and the cursor that resumes after its last item
   Result := TMCPCursor.Encode(AKind, AKeyOf(AList[APageSize - 1]));
 
+  // Delete, for the same reason as above
   for LIndex := AList.Count - 1 downto APageSize do
-    AList.Extract(AList[LIndex]);
+    AList.Delete(LIndex);
 end;
 
 procedure TMCPApi.NoCache(AResult: TBaseResult);

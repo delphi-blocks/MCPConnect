@@ -1337,11 +1337,9 @@ begin
 end;
 
 class function TMCPClient.ParseResourceContent(AValue: TJSONObject): TResourceContents;
-var
-  LBlob: TJSONValue;
 begin
-  LBlob := AValue.GetValue('blob');
-  if LBlob is TJSONString then
+  // The discriminator TReadResourceResult.Contents decodes with
+  if TResourceContentsFactory.IsBlob(AValue) then
     Result := TBlobResourceContents.Create
   else
     Result := TTextResourceContents.Create;
@@ -1668,40 +1666,15 @@ end;
 
 class function TMCPClient.ParseContent(AValue: TJSONObject): TToolContent;
 var
-  LType: string;
-  LTypeValue, LResource, LBlob: TJSONValue;
+  LClass: TToolContentClass;
 begin
-  LTypeValue := AValue.GetValue('type');
-  if Assigned(LTypeValue) then
-    LType := LTypeValue.Value
-  else
-    LType := '';
+  // The discriminator TCallToolResult.Content decodes with; the client is
+  // stricter than the factory and refuses a type it does not know
+  LClass := TToolContentFactory.ClassFor(AValue);
+  if not Assigned(LClass) then
+    raise EJRPCClientError.CreateFmt(SMCPClientUnknownContent, [AValue.GetValue<string>('type', '')]);
 
-  if LType = MCP_CONTENT_TEXT then
-    Result := TTextContent.Create
-  else if LType = MCP_CONTENT_IMAGE then
-    Result := TImageContent.Create
-  else if LType = MCP_CONTENT_AUDIO then
-    Result := TAudioContent.Create
-  else if LType = 'resource_link' then
-    Result := TResourceLink.Create
-  else if LType = 'resource' then
-  begin
-    // One content type with two shapes: the embedded resource is text or blob.
-    LResource := AValue.GetValue('resource');
-    if LResource is TJSONObject then
-      LBlob := TJSONObject(LResource).GetValue('blob')
-    else
-      LBlob := nil;
-
-    if Assigned(LBlob) then
-      Result := TEmbeddedResourceBlob.Create
-    else
-      Result := TEmbeddedResourceText.Create;
-  end
-  else
-    raise EJRPCClientError.CreateFmt(SMCPClientUnknownContent, [LType]);
-
+  Result := LClass.Create;
   try
     // The concrete class is known now, so Neon binds its own fields instead
     // of dropping the members of a base TToolContent.

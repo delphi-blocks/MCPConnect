@@ -236,6 +236,11 @@ type
     constructor Create;
     destructor Destroy; override;
 
+    /// <summary>
+    ///   Makes Resources own its items (see TCachedResult.AdoptItems).
+    /// </summary>
+    procedure AdoptItems; override;
+
     function AddResource(const AName, AUri, AType: string): TMCPResource;
   end;
 
@@ -258,6 +263,11 @@ type
   public
     constructor Create;
     destructor Destroy; override;
+
+    /// <summary>
+    ///   Makes ResourceTemplates own its items (see TCachedResult.AdoptItems).
+    /// </summary>
+    procedure AdoptItems; override;
 
     function AddResource(const AName, AUriTemplate, AType: string): TMCPResourceTemplate;
   end;
@@ -282,6 +292,7 @@ type
     /// <summary>
     /// The contents of the resource. Can be either a TTextResourceContents or TBlobResourceContents.
     /// </summary>
+    [NeonItemFactory(TResourceContentsFactory)]
     Contents: TResourceContentsList;
   public
     constructor Create; overload;
@@ -381,6 +392,11 @@ begin
   inherited;
 end;
 
+procedure TListResourcesResult.AdoptItems;
+begin
+  Resources.OwnsObjects := True;
+end;
+
 { TListResourceTemplatesResult }
 
 function TListResourceTemplatesResult.AddResource(const AName, AUriTemplate, AType: string): TMCPResourceTemplate;
@@ -402,6 +418,11 @@ destructor TListResourceTemplatesResult.Destroy;
 begin
   ResourceTemplates.Free;
   inherited;
+end;
+
+procedure TListResourceTemplatesResult.AdoptItems;
+begin
+  ResourceTemplates.OwnsObjects := True;
 end;
 
 { TMCPResourceTemplate }

@@ -21,6 +21,7 @@ uses
 
   WalKey.Core,
   WalKey.Stores.Memory,
+  WalKey.Wrappers,
 
   MCPConnect.Storage;
 
@@ -76,6 +77,10 @@ type
     procedure CullThroughPrefixRemovesExpired;
     [Test]
     procedure CullOnNullAnswersZero;
+    [Test]
+    procedure BaseDefaultsToTheStore;
+    [Test]
+    procedure CullGoesThroughBase;
 
     [Test]
     procedure InvalidKeyRaises;
@@ -342,6 +347,50 @@ begin
     Assert.AreEqual(2, LStorage.Cull);
     Assert.AreEqual('3', LStorage.Collection(MCP_COLLECTION_APP).Get('keep'));
     Assert.AreEqual(0, LStorage.Cull);
+  finally
+    LStorage.Free;
+  end;
+end;
+
+procedure TMCPStorageTest.BaseDefaultsToTheStore;
+var
+  LStore: IKeyValue;
+  LStorage: TMCPStorage;
+begin
+  LStore := TMCPStorageFactory.Create(TMCPStorageBackend.Memory);
+  LStorage := TMCPStorage.Create(LStore);
+  try
+    Assert.IsTrue(LStorage.Base = LStore);
+    Assert.IsTrue(LStorage.Raw = LStore);
+  finally
+    LStorage.Free;
+  end;
+end;
+
+procedure TMCPStorageTest.CullGoesThroughBase;
+var
+  LBase, LWrapped: IKeyValue;
+  LStorage: TMCPStorage;
+begin
+  // A wrapper that does not offer culling stands for the near cache: over
+  // it, Cull reaches the store only when told where that store is
+  LBase := NewClockedMemory;
+  LWrapped := TKVPrefixCollectionsWrapper.Create(LBase, 'outer');
+
+  LStorage := TMCPStorage.Create(LWrapped);
+  try
+    LStorage.Collection(MCP_COLLECTION_CACHE).Put('a', '1', '', 1);
+    FNow := IncSecond(FNow, 5);
+    Assert.AreEqual(0, LStorage.Cull, 'the wrapper hides the store');
+  finally
+    LStorage.Free;
+  end;
+
+  LStorage := TMCPStorage.Create(LWrapped, MCP_STORAGE_PREFIX_DEFAULT, LBase);
+  try
+    Assert.IsTrue(LStorage.Base = LBase);
+    Assert.IsTrue(LStorage.Raw = LWrapped);
+    Assert.AreEqual(1, LStorage.Cull);
   finally
     LStorage.Free;
   end;

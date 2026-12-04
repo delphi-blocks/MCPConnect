@@ -61,6 +61,8 @@ end;
 
 `SetNearCache(MaxAgeSeconds, MaxEntries)` puts WalKey's `TKVNearCacheWrapper` over the store: an in-process copy of what was read, invalidated through the store's watch. It is for a remote store such as NATS and pointless over memory. The store must be watchable: `ApplyConfig` opens a watch on it to make sure, and refuses `FileTree` and `Null` with an error naming the backend.
 
+With a near cache, `TMCPStorage.Raw` is the wrapper and `TMCPStorage.Base` the store under it. `Cull` and the cache's eviction counters go through `Base`, so they keep reporting what the store really does.
+
 ## Response Caching
 
 ### What is cached by default
@@ -160,6 +162,8 @@ A store that refuses a write, a stored value that does not read back, a generati
 ### Statistics and metrics
 
 `TMCPResponseCaching.Stats` answers `Hits`, `Misses`, `Stores`, `Bypasses`, `Errors` and, over a memory store, the store's `Evictions`; `Stats(Operation)` answers one operation. The counters are mirrored into `MCPConnect.Metrics` on the `mcpconnect` meter — `cache.hits`, `cache.misses`, `cache.stores`, `cache.bypasses`, `cache.errors`, labelled by `operation` — with two gauges over a memory store, `cache.evictions` and `storage.entries`. A cache that keeps evicting live entries is undersized.
+
+`SetCacheMetrics(False)` turns the mirror off, for a server whose metrics are meant for something else; `Stats` counts either way.
 
 ## Caveats
 

@@ -348,6 +348,11 @@ begin
 
   Assert.IsTrue((Storage.Storage.Raw as TObject) is TKVNearCacheWrapper);
 
+  // The store under it stays reachable, for Cull and the eviction counters
+  Assert.IsTrue((Storage.Storage.Base as TObject) is TKVMemoryStore);
+  Assert.IsTrue(Caching.Raw = Storage.Storage.Base,
+    'the cache reads evictions from the memory store, not the near cache');
+
   // And it serves
   Call('tools/list');
   Assert.AreEqual(Int64(1), Caching.Stats.Stores);

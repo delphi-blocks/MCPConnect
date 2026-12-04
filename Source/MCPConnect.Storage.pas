@@ -86,6 +86,7 @@ type
   TMCPStorage = class
   private
     FRaw: IKeyValue;
+    FBase: IKeyValue;
     FStore: IKeyValue;
     FPrefix: string;
   public
@@ -96,10 +97,15 @@ type
     /// <param name="APrefix">
     ///   The namespace every collection is put in; an empty one is refused.
     /// </param>
+    /// <param name="ABase">
+    ///   The store under a near cache MCPConnect put over AStore, so that
+    ///   culling and the memory store's counters still reach it. nil when
+    ///   there is none: AStore is the base then.
+    /// </param>
     /// <exception cref="EKVArgumentError">
     ///   A nil store, or an empty or ambiguous prefix.
     /// </exception>
-    constructor Create(const AStore: IKeyValue; const APrefix: string = MCP_STORAGE_PREFIX_DEFAULT);
+    constructor Create(const AStore: IKeyValue; const APrefix: string = MCP_STORAGE_PREFIX_DEFAULT; const ABase: IKeyValue = nil);
 
     /// <summary>
     ///   A view bound to one collection, the prefix applied.
@@ -133,8 +139,8 @@ type
     ///   How many entries were removed; 0 when the store cannot cull.
     /// </returns>
     /// <remarks>
-    ///   Goes through the raw store: the prefix wrapper does not offer
-    ///   IKeyValueCullable. A wrapper the application built may declare the
+    ///   Goes through Base: the prefix wrapper does not offer
+    ///   IKeyValueCullable, and a near cache would hide the store under it. A wrapper the application built may declare the
     ///   capability and still refuse the call; that is answered 0 too.
     /// </remarks>
     function Cull: Integer;
@@ -150,6 +156,13 @@ type
     ///   Capability checks go here, never through Store.
     /// </summary>
     property Raw: IKeyValue read FRaw;
+
+    /// <summary>
+    ///   The store under the near cache IStorageConfig.SetNearCache put over
+    ///   Raw; Raw itself when there is none. What Cull and the memory
+    ///   store's counters (evictions, size) read.
+    /// </summary>
+    property Base: IKeyValue read FBase;
 
     /// <summary>
     ///   The namespace in use.
@@ -229,13 +242,17 @@ uses
 
 { TMCPStorage }
 
-constructor TMCPStorage.Create(const AStore: IKeyValue; const APrefix: string);
+constructor TMCPStorage.Create(const AStore: IKeyValue; const APrefix: string; const ABase: IKeyValue);
 begin
   inherited Create;
   if not Assigned(AStore) then
     raise EKVArgumentError.Create(SMCPStorageNilStore);
 
   FRaw := AStore;
+  if Assigned(ABase) then
+    FBase := ABase
+  else
+    FBase := AStore;
   FPrefix := APrefix;
   FStore := TMCPStorageFactory.Namespaced(AStore, APrefix);
 end;
@@ -262,7 +279,7 @@ function TMCPStorage.Cull: Integer;
 var
   LCullable: IKeyValueCullable;
 begin
-  if not Supports(FRaw, IKeyValueCullable, LCullable) then
+  if not Supports(FBase, IKeyValueCullable, LCullable) then
     Exit(0);
 
   try

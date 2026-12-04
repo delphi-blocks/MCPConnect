@@ -129,6 +129,13 @@ type
     function EnableResponseCaching(const AEnabled: Boolean = True): IStorageConfig;
 
     /// <summary>
+    ///   Whether the cache's counters and store gauges are also recorded into
+    ///   MCPConnect.Metrics (meter MCP_CACHE_METER). On by default; the
+    ///   cache's own Stats count either way.
+    /// </summary>
+    function SetCacheMetrics(AEnabled: Boolean): IStorageConfig;
+
+    /// <summary>
     ///   How one operation is cached; turns response caching on.
     /// </summary>
     /// <param name="AOperation">
@@ -198,6 +205,7 @@ type
     FNearCacheMaxAge: Integer;
     FNearCacheMaxEntries: Integer;
     FCachingEnabled: Boolean;
+    FCacheMetrics: Boolean;
     FPolicies: TMCPCachePolicies;
 
     /// <summary>
@@ -223,7 +231,11 @@ type
     ///   The store ApplyConfig wraps: the backend, then the near cache.
     ///   Raises before anything is owned, so a refusal leaves nothing behind.
     /// </summary>
-    function BuildStore: IKeyValue;
+    /// <param name="ABase">
+    ///   The backend under the near cache; the result itself when there is
+    ///   no near cache.
+    /// </param>
+    function BuildStore(out ABase: IKeyValue): IKeyValue;
 
     /// <summary>
     ///   Connects the cache to IMCPConfig.Subscriptions, and warns about a
@@ -247,6 +259,7 @@ type
     function SetMaxEntries(AMaxEntries: Integer): IStorageConfig;
     function SetNearCache(AMaxAgeSeconds, AMaxEntries: Integer): IStorageConfig;
     function EnableResponseCaching(const AEnabled: Boolean = True): IStorageConfig;
+    function SetCacheMetrics(AEnabled: Boolean): IStorageConfig;
     function SetCachePolicy(AOperation: TMCPCacheOperation; ATTLSeconds: Integer;
       AScope: TCacheScope = TCacheScope.ScopePrivate): IStorageConfig;
     function SetCacheFilter(AOperation: TMCPCacheOperation;
@@ -316,6 +329,7 @@ begin
   FPrefix := MCP_STORAGE_PREFIX_DEFAULT;
   FMaxEntries := MCP_STORAGE_MAX_ENTRIES_DEFAULT;
   FPolicies := TMCPResponseCaching.DefaultPolicies;
+  FCacheMetrics := True;
 end;
 
 function TStorageConfig.UseMemory: IStorageConfig;
@@ -375,6 +389,12 @@ begin
 
   FNearCacheMaxAge := AMaxAgeSeconds;
   FNearCacheMaxEntries := AMaxEntries;
+  Result := Self;
+end;
+
+function TStorageConfig.SetCacheMetrics(AEnabled: Boolean): IStorageConfig;
+begin
+  FCacheMetrics := AEnabled;
   Result := Self;
 end;
 
@@ -455,7 +475,7 @@ begin
   end;
 end;
 
-function TStorageConfig.BuildStore: IKeyValue;
+function TStorageConfig.BuildStore(out ABase: IKeyValue): IKeyValue;
 var
   LWatchable: IKeyValueWatchable;
   LWatch: IKVWatch;
@@ -464,6 +484,7 @@ begin
     Result := FCustom
   else
     Result := TMCPStorageFactory.Create(FBackend, FPath, FMaxEntries);
+  ABase := Result;
 
   if FNearCacheMaxAge <= 0 then
     Exit;
@@ -494,6 +515,7 @@ function TStorageConfig.ApplyConfig: IJRPCApplication;
 var
   LMiddleware: TMiddlewareList;
   LStore: IKeyValue;
+  LBase: IKeyValue;
   LStorage: TMCPStorage;
   LCaching: TMCPResponseCaching;
 begin
@@ -510,12 +532,15 @@ begin
 
   // 1. The store, and the near cache over it. Everything that can refuse
   // the configuration does so here, before anything is owned.
-  LStore := BuildStore;
+  LStore := BuildStore(LBase);
 
   // 2-3. The storage and the cache
-  LStorage := TMCPStorage.Create(LStore, FPrefix);
+  // Base, not the near cache over it: Cull and the eviction counters read
+  // the store that really holds the entries
+  LStorage := TMCPStorage.Create(LStore, FPrefix, LBase);
   try
-    LCaching := TMCPResponseCaching.Create(LStorage.Store, LStorage.Raw, FPolicies);
+    LCaching := TMCPResponseCaching.Create(LStorage.Store, LStorage.Base, FPolicies);
+    LCaching.MirrorMetrics := FCacheMetrics;
   except
     LStorage.Free;
     raise;

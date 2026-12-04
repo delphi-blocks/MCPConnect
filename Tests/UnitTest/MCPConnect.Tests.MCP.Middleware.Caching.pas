@@ -183,6 +183,8 @@ type
     [Test]
     procedure TestAnMRTRRetryBypassesTheCache();
     [Test]
+    procedure TestAnInputResponsesRetryBypassesTheCache();
+    [Test]
     procedure TestInputRequiredIsNeverStored();
     [Test]
     procedure TestAnErrorResultIsNotStored();
@@ -195,6 +197,8 @@ type
     procedure TestARefusedWriteStillAnswers();
     [Test]
     procedure TestStatsAreMirroredIntoMetrics();
+    [Test]
+    procedure TestMetricsCanBeTurnedOff();
   end;
 
 const
@@ -1064,6 +1068,27 @@ begin
   Assert.AreEqual(Int64(0), LStats.Hits);
 end;
 
+procedure TResponseCachingTest.TestAnInputResponsesRetryBypassesTheCache;
+var
+  LStats: TMCPCacheStats;
+begin
+  ConfigureServer();
+  Storage.EnableToolCallCaching(['echo'], 60).ApplyConfig;
+
+  // The other half of the MRTR rule: a retry carrying answers, and no state
+  Call('tools/call', '"name":"echo","arguments":{"text":"a"}');
+  Call('tools/call', '"name":"echo","arguments":{"text":"a"},' +
+    '"inputResponses":{"who":{"action":"accept","content":{"name":"Paolo"}}}');
+  Call('tools/call', '"name":"echo","arguments":{"text":"a"},' +
+    '"inputResponses":{"who":{"action":"accept","content":{"name":"Paolo"}}}');
+  Assert.AreEqual(3, GToolRuns);
+
+  LStats := Caching.Stats(TMCPCacheOperation.CallTool);
+  Assert.AreEqual(Int64(2), LStats.Bypasses);
+  Assert.AreEqual(Int64(1), LStats.Stores, 'a retry is never written either');
+  Assert.AreEqual(Int64(0), LStats.Hits);
+end;
+
 procedure TResponseCachingTest.TestInputRequiredIsNeverStored;
 var
   LStats: TMCPCacheStats;
@@ -1166,6 +1191,35 @@ begin
     Assert.Contains(LNames, 'cache.misses', False);
     Assert.Contains(LNames, 'cache.stores', False);
     Assert.Contains(LNames, 'cache.evictions', False);
+  finally
+    TMetrics.Clear;
+  end;
+end;
+
+procedure TResponseCachingTest.TestMetricsCanBeTurnedOff;
+var
+  LPoint: TMetricPoint;
+begin
+  TMetrics.Clear;
+  try
+    ConfigureServer();
+    Storage
+      .SetCacheMetrics(False)
+      .EnableResponseCaching
+    .ApplyConfig;
+
+    Assert.IsFalse(Caching.MirrorMetrics);
+
+    Call('tools/list');
+    Call('tools/list');
+
+    // The cache still counts for itself
+    Assert.AreEqual(Int64(1), Caching.Stats.Hits);
+    Assert.AreEqual(Int64(1), Caching.Stats.Stores);
+
+    for LPoint in TMetrics.Meter(MCP_CACHE_METER).Collect do
+      Assert.IsFalse(LPoint.Name.StartsWith('cache.'),
+        LPoint.Name + ' was recorded with the mirror off');
   finally
     TMetrics.Clear;
   end;

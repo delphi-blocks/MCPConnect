@@ -268,6 +268,7 @@ type
     FLock: TCriticalSection;
     FStats: array[TMCPCacheOperation] of TMCPCacheStats;
     FOnDetach: TProc;
+    FMirrorMetrics: Boolean;
 
     /// <summary>
     ///   The current generation stored under AKey, MCP_CACHE_GENERATION_ZERO
@@ -304,8 +305,8 @@ type
     ///   The namespaced store (TMCPStorage.Store) the entries go to.
     /// </param>
     /// <param name="ARaw">
-    ///   The store as the application handed it in (TMCPStorage.Raw), read
-    ///   for what it is, never written to.
+    ///   The store under the prefix and under any near cache
+    ///   (TMCPStorage.Base), read for what it is (evictions, size).
     /// </param>
     /// <param name="APolicies">
     ///   Copied; changing the caller's array afterwards changes nothing.
@@ -396,7 +397,8 @@ type
     property Store: IKeyValue read FStore;
 
     /// <summary>
-    ///   The store as handed in, for what it is (capabilities, evictions).
+    ///   The store under the prefix and under any near cache
+    ///   (TMCPStorage.Base), for what it is (capabilities, evictions).
     /// </summary>
     property Raw: IKeyValue read FRaw;
 
@@ -406,6 +408,13 @@ type
     ///   each type once and not once per request.
     /// </summary>
     property NeonConfig: INeonConfiguration read FNeonConfig;
+
+    /// <summary>
+    ///   Whether the counters and the store gauges are also recorded into
+    ///   MCPConnect.Metrics (meter MCP_CACHE_METER). True by default; Stats
+    ///   counts either way.
+    /// </summary>
+    property MirrorMetrics: Boolean read FMirrorMetrics write FMirrorMetrics;
 
     property Policies: TMCPCachePolicies read FPolicies;
   end;
@@ -574,6 +583,7 @@ begin
   // one, with its own RTTI cache, on every call
   FNeonConfig := MCPNeonConfig;
   FLock := TCriticalSection.Create;
+  FMirrorMetrics := True;
 end;
 
 destructor TMCPResponseCaching.Destroy;
@@ -768,6 +778,9 @@ begin
     FLock.Leave;
   end;
 
+  if not FMirrorMetrics then
+    Exit;
+
   // Mirrored, never trusted: metrics that cannot be recorded (the provider
   // already gone at shutdown, a name taken by another kind) say nothing about
   // the request
@@ -785,6 +798,9 @@ procedure TMCPResponseCaching.MirrorStoreGauges;
 var
   LObject: TObject;
 begin
+  if not FMirrorMetrics then
+    Exit;
+
   LObject := FRaw as TObject;
   if not (LObject is TKVMemoryStore) then
     Exit;

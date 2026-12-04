@@ -11,7 +11,7 @@
 
 ## Getting Started
 
-MCPConnect requires **Delphi 11 Alexandria or newer** (tested on 11, 12 and 13) and four dependencies: [Delphi-JRPC](https://github.com/delphi-blocks/Delphi-JRPC) (JSON-RPC 2.0 layer), [Neon](https://github.com/paolo-rossi/delphi-neon) (serialization), [Logify](https://github.com/delphi-blocks/Logify) (logging) and [JOSE-JWT](https://github.com/paolo-rossi/delphi-jose-jwt) (JWT validation).
+MCPConnect requires **Delphi 11 Alexandria or newer** (tested on 11, 12 and 13) and five dependencies: [Delphi-JRPC](https://github.com/delphi-blocks/Delphi-JRPC) (JSON-RPC 2.0 layer), [Neon](https://github.com/paolo-rossi/delphi-neon) (serialization), [Logify](https://github.com/delphi-blocks/Logify) (logging), [JOSE-JWT](https://github.com/paolo-rossi/delphi-jose-jwt) (JWT validation) and [WalKey](https://github.com/delphi-blocks/WalKey) (key-value storage).
 
 ### Manual installation
 
@@ -23,7 +23,8 @@ MCPConnect
     ├── Logify	  (Logify)
     ├── JRPC      (Delphi-JRPC)
     ├── Neon	  (delphi-neon)
-    └── JWT       (delphi-jose-jwt)
+    ├── JWT       (delphi-jose-jwt)
+    └── WalKey    (WalKey)
 ```
 
 Clone MCPConnect, then clone the dependencies into `Libs` using exactly these folder names:
@@ -34,6 +35,7 @@ git clone https://github.com/delphi-blocks/Logify ./MCPConnect/Libs/Logify
 git clone https://github.com/delphi-blocks/Delphi-JRPC ./MCPConnect/Libs/JRPC
 git clone https://github.com/paolo-rossi/delphi-neon ./MCPConnect/Libs/Neon
 git clone https://github.com/paolo-rossi/delphi-jose-jwt ./MCPConnect/Libs/JWT
+git clone https://github.com/delphi-blocks/WalKey ./MCPConnect/Libs/WalKey
 ```
 
 ### Installation with Blocks
@@ -70,6 +72,7 @@ MCPConnect handles the serialization, routing, and context management required f
 - 🚛 **Transports** - Built-in HTTP (WebBroker, Indy) and STDIO transports for both stateless and persistent connections.
 - 🔐 **OAuth 2.1** — Built-in support for OAuth 2.1 bearer-token authentication following the MCP Authorization specification, with pluggable token validators, JWKS key management, and a metadata proxy for providers that don't fully advertise PKCE support.
 - ⚡ **Low boilerplate** - mcp-connect generates all the MCP endpoints for you apart from your tools, prompts and resources.
+- 🗄️ **Storage and response caching** — one key-value store (in memory, on disk, or any [WalKey](https://github.com/delphi-blocks/WalKey) store such as NATS) shared by the library and your tools. A tool keeps Delphi records in it through a `[Context] TMCPStorage` field, and the server can answer `server/discover` and the tool, resource and prompt lists straight from it. See [Docs/storage.md](Docs/storage.md).
 - 🙋 **Ask the user mid-call** — a tool, resource or prompt can answer with a question instead of a result (MCP's multi round-trip requests). Declare a Delphi record, ask for it, and read the answer back into the same record when the client retries: the form the user sees is generated from its RTTI.
 
 -----
@@ -101,6 +104,18 @@ type
     // This method is NOT exposed because it lacks the [McpTool] attribute
     procedure InternalStuff;
   end;
+```
+
+Give the server a store, and a cache on top of it, in one more configuration section:
+
+```delphi
+uses
+  MCPConnect.Configuration.Storage;
+
+FServer.Plugin.Configure<IStorageConfig>
+  .UseFileTree(ChangeFileExt(ParamStr(0), '.storage'))  // a folder of its own
+  .EnableResponseCaching
+.ApplyConfig;
 ```
 
 -----

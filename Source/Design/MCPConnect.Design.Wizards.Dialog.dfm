@@ -576,6 +576,62 @@ object FormMCPProjectWizard: TFormMCPProjectWizard
         end
       end
     end
+    object TabStorage: TTabSheet
+      Caption = 'Storage'
+      ImageIndex = 6
+      DesignSize = (
+        523
+        390)
+      object LabelStorageHint: TLabel
+        Left = 16
+        Top = 140
+        Width = 385
+        Height = 60
+        AutoSize = False
+        Caption = 
+          'Tools reach the store with a [Context] TMCPStorage field. The fil' +
+          'es go to a folder of its own next to the executable: a file stor' +
+          'e must not share its folder, since destroying it deletes every f' +
+          'older under it.'
+        WordWrap = True
+      end
+      object LabelCachingHint: TLabel
+        Left = 34
+        Top = 244
+        Width = 367
+        Height = 45
+        AutoSize = False
+        Caption = 
+          'server/discover and the tool, resource and prompt lists are answ' +
+          'ered from the store for five minutes. Tool calls, resource reads' +
+          ' and prompts are not cached.'
+        WordWrap = True
+      end
+      object RadioGroupStorage: TRadioGroup
+        Left = 16
+        Top = 16
+        Width = 488
+        Height = 113
+        Anchors = [akLeft, akTop, akRight]
+        Caption = ' Key-value store '
+        ItemIndex = 0
+        Items.Strings = (
+          'None'
+          'In memory (lost on restart)'
+          'Files, in a folder next to the executable')
+        TabOrder = 0
+        OnClick = OptionChanged
+      end
+      object CheckResponseCaching: TCheckBox
+        Left = 16
+        Top = 216
+        Width = 385
+        Height = 17
+        Caption = 'Cache responses in the store'
+        TabOrder = 1
+        OnClick = OptionChanged
+      end
+    end
     object TabSummary: TTabSheet
       Caption = 'Summary'
       ImageIndex = 5

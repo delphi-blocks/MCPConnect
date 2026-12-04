@@ -102,6 +102,12 @@ type
     CheckSelfInstall: TCheckBox;
     LabelInstallHint: TLabel;
 
+    TabStorage: TTabSheet;
+    RadioGroupStorage: TRadioGroup;
+    LabelStorageHint: TLabel;
+    CheckResponseCaching: TCheckBox;
+    LabelCachingHint: TLabel;
+
     TabSummary: TTabSheet;
     MemoSummary: TMemo;
 
@@ -130,6 +136,7 @@ type
     function SelectedTransport: TMCPTransportKind;
     function SelectedAuthKind: TMCPAuthKind;
     function SelectedTokenLocation: TMCPTokenLocation;
+    function SelectedStorageKind: TMCPStorageKind;
   public
     class function FindConfig(var AConfig: TMCPProjectConfig): Boolean;
   end;
@@ -157,6 +164,8 @@ resourcestring
   SHintSecurity = 'Cross origin policy and authentication of incoming requests.';
   STitleOptions = 'Options';
   SHintOptions = 'Sample code, compatibility with older clients and installation in the MCP agents.';
+  STitleStorage = 'Storage';
+  SHintStorage = 'A key-value store for the server and its tools, and the response cache built on it.';
   STitleSummary = 'Summary';
   SHintSummary = 'Review the choices, then press Finish to create the project.';
 
@@ -277,6 +286,9 @@ begin
   CheckLegacy.Checked := FConfig.LegacyCompatibility;
   CheckSelfInstall.Checked := FConfig.SelfInstall;
 
+  RadioGroupStorage.ItemIndex := Ord(FConfig.StorageKind);
+  CheckResponseCaching.Checked := FConfig.ResponseCaching;
+
   UpdateControlsState;
   UpdateNavigation;
 end;
@@ -317,6 +329,11 @@ begin
   // The check box keeps its state while disabled, so that switching the
   // application type back and forth does not lose the choice
   FConfig.SelfInstall := CheckSelfInstall.Checked and FConfig.CanSelfInstall;
+
+  FConfig.StorageKind := SelectedStorageKind;
+  // Kept as checked even without a store, like the self-installation: the
+  // code generator asks UsesResponseCaching, which wants both
+  FConfig.ResponseCaching := CheckResponseCaching.Checked;
 end;
 
 function TFormMCPProjectWizard.SelectedAppKind: TMCPAppKind;
@@ -359,6 +376,16 @@ begin
   end;
 end;
 
+function TFormMCPProjectWizard.SelectedStorageKind: TMCPStorageKind;
+begin
+  case RadioGroupStorage.ItemIndex of
+    Ord(TMCPStorageKind.Memory):   Result := TMCPStorageKind.Memory;
+    Ord(TMCPStorageKind.FileTree): Result := TMCPStorageKind.FileTree;
+  else
+    Result := TMCPStorageKind.None;
+  end;
+end;
+
 {$ENDREGION}
 {$REGION 'Navigation'}
 
@@ -370,7 +397,7 @@ begin
   if SelectedTransport <> TMCPTransportKind.Stdio then
     Result := Result + [TabSecurity];
 
-  Result := Result + [TabOptions, TabSummary];
+  Result := Result + [TabOptions, TabStorage, TabSummary];
 end;
 
 function TFormMCPProjectWizard.CurrentPageIndex: Integer;
@@ -443,6 +470,11 @@ begin
   begin
     LabelPageTitle.Caption := STitleOptions;
     LabelPageHint.Caption := SHintOptions;
+  end
+  else if PageControl.ActivePage = TabStorage then
+  begin
+    LabelPageTitle.Caption := STitleStorage;
+    LabelPageHint.Caption := SHintStorage;
   end
   else
   begin
@@ -526,6 +558,10 @@ begin
 
   LabelTokenHeader.Enabled := SelectedTokenLocation <> TMCPTokenLocation.Bearer;
   EditTokenHeader.Enabled := LabelTokenHeader.Enabled;
+
+  // The cache lives in the store: no store, nothing to cache in
+  CheckResponseCaching.Enabled := SelectedStorageKind <> TMCPStorageKind.None;
+  LabelCachingHint.Enabled := CheckResponseCaching.Enabled;
 end;
 
 procedure TFormMCPProjectWizard.UpdateSummary;
@@ -626,6 +662,15 @@ begin
       LLines.Add('  (subset of the features only)');
     if FConfig.CanSelfInstall then
       LLines.Add('Self-install  . : ' + OnOff(FConfig.SelfInstall));
+
+    LLines.Add('');
+    case FConfig.StorageKind of
+      TMCPStorageKind.None:     LLines.Add('Storage . . . . : none');
+      TMCPStorageKind.Memory:   LLines.Add('Storage . . . . : in memory');
+      TMCPStorageKind.FileTree: LLines.Add('Storage . . . . : files, <executable>.storage');
+    end;
+    if FConfig.UsesStorage then
+      LLines.Add('Response cache  : ' + OnOff(FConfig.UsesResponseCaching));
   finally
     LLines.EndUpdate;
   end;

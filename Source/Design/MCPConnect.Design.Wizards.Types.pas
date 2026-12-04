@@ -41,6 +41,27 @@ type
   TMCPTokenLocation = (Bearer, Cookie, Header);
 
   /// <summary>
+  ///   Key-value store the generated server is given (IStorageConfig of
+  ///   MCPConnect.Configuration.Storage)
+  /// </summary>
+  TMCPStorageKind = (
+    /// <summary>
+    ///   No storage configured
+    /// </summary>
+    None,
+
+    /// <summary>
+    ///   In process, lost on restart (UseMemory)
+    /// </summary>
+    Memory,
+
+    /// <summary>
+    ///   One file per entry, in a folder of its own next to the executable
+    ///   (UseFileTree)
+    /// </summary>
+    FileTree);
+
+  /// <summary>
   ///   Options collected by the wizard and consumed by the creators.
   ///   The record is passed by value along the whole creator chain.
   /// </summary>
@@ -102,6 +123,18 @@ type
     /// </summary>
     LegacyCompatibility: Boolean;
 
+    /// <summary>
+    ///   Key-value store shared by the library and the tools
+    /// </summary>
+    StorageKind: TMCPStorageKind;
+
+    /// <summary>
+    ///   Answers server/discover and the lists from the store
+    ///   (EnableResponseCaching). Meaningful only with a store, see
+    ///   UsesResponseCaching
+    /// </summary>
+    ResponseCaching: Boolean;
+
     CreateSampleUnit: Boolean;
 
     /// <summary>
@@ -135,6 +168,17 @@ type
     ///   host can install itself
     /// </summary>
     function CanSelfInstall: Boolean;
+
+    /// <summary>
+    ///   True when the generated server configures a store
+    /// </summary>
+    function UsesStorage: Boolean;
+
+    /// <summary>
+    ///   True when the generated server caches responses: the cache lives in
+    ///   the store, so there is none without one
+    /// </summary>
+    function UsesResponseCaching: Boolean;
   end;
 
 implementation
@@ -167,6 +211,9 @@ begin
 
   Result.LegacyCompatibility := False;
 
+  Result.StorageKind := TMCPStorageKind.None;
+  Result.ResponseCaching := True;
+
   Result.CreateSampleUnit := True;
   Result.SelfInstall := True;
 end;
@@ -189,6 +236,16 @@ end;
 function TMCPProjectConfig.TokenNeedsCustomHeader: Boolean;
 begin
   Result := TokenLocation <> TMCPTokenLocation.Bearer;
+end;
+
+function TMCPProjectConfig.UsesStorage: Boolean;
+begin
+  Result := StorageKind <> TMCPStorageKind.None;
+end;
+
+function TMCPProjectConfig.UsesResponseCaching: Boolean;
+begin
+  Result := UsesStorage and ResponseCaching;
 end;
 
 end.

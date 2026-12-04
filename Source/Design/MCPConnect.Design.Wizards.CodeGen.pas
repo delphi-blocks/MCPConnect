@@ -40,6 +40,12 @@ type
     ///   ServerPort constant that every HTTP console template declares
     /// </summary>
     class function InstallUrl(const AConfig: TMCPProjectConfig): string; static;
+
+    /// <summary>
+    ///   The IStorageConfig section of the chain, starting with a blank line
+    ///   and ending with its ApplyConfig (no semicolon). Empty without a store.
+    /// </summary>
+    class function StorageCode(const AConfig: TMCPProjectConfig): string; static;
   public
     /// <summary>
     ///   Returns the MCPConnect uses entries needed by the generated
@@ -209,6 +215,9 @@ begin
   if AConfig.LegacyCompatibility then
     LUnits := LUnits + ['MCPConnect.Configuration.Legacy'];
 
+  if AConfig.UsesStorage then
+    LUnits := LUnits + ['MCPConnect.Configuration.Storage'];
+
   if AConfig.CreateSampleUnit and not AToolsUnit.IsEmpty then
     LUnits := LUnits + [AToolsUnit];
 
@@ -312,6 +321,10 @@ begin
     // registers the protocol middleware (request headers, _meta, Origin check)
     Result := LCode.ToString.TrimRight + sLineBreak + '  .ApplyConfig';
 
+    // The order of the sections is free: the storage finds the Subscriptions
+    // section of IMCPConfig (whose announcements invalidate the cache) either way
+    Result := Result + StorageCode(AConfig);
+
     if AConfig.LegacyCompatibility then
     begin
       LCode.Clear;
@@ -328,6 +341,52 @@ begin
 
     Result := Result + ';';
     Result := IndentLines(Result, AIndent).TrimRight;
+  finally
+    LCode.Free;
+  end;
+end;
+
+class function TMCPCodeGen.StorageCode(const AConfig: TMCPProjectConfig): string;
+var
+  LCode: TStringBuilder;
+begin
+  if not AConfig.UsesStorage then
+    Exit('');
+
+  LCode := TStringBuilder.Create;
+  try
+    LCode.AppendLine('');
+    LCode.AppendLine('');
+    LCode.AppendLine('  // A key-value store for MCPConnect and for your tools, which reach it');
+    LCode.AppendLine('  // with a [Context] TMCPStorage field (MCPConnect.Storage)');
+    case AConfig.StorageKind of
+      TMCPStorageKind.Memory:
+        begin
+          LCode.AppendLine('  // In memory: bounded (SetMaxEntries), and lost on restart');
+          LCode.AppendLine('  .Plugin.Configure<IStorageConfig>');
+          LCode.AppendLine('    .UseMemory');
+        end;
+
+      TMCPStorageKind.FileTree:
+        begin
+          LCode.AppendLine('  // A folder of its own next to the executable: a FileTree root must be');
+          LCode.AppendLine('  // dedicated to the store, since destroying it deletes every folder under it');
+          LCode.AppendLine('  .Plugin.Configure<IStorageConfig>');
+          LCode.AppendLine('    .UseFileTree(ChangeFileExt(ParamStr(0), ' + QuotedPascalString('.storage') + '))');
+        end;
+    else
+      Assert(False, 'Unhandled MCP storage kind');
+    end;
+
+    if AConfig.UsesResponseCaching then
+    begin
+      LCode.AppendLine('    // server/discover and the lists answered from the store for five');
+      LCode.AppendLine('    // minutes; tools/call, resources/read and prompts/get are not cached');
+      LCode.AppendLine('    .EnableResponseCaching');
+    end;
+    LCode.Append('  .ApplyConfig');
+
+    Result := LCode.ToString;
   finally
     LCode.Free;
   end;

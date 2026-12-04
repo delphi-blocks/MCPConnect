@@ -2,11 +2,7 @@
 
 MCPConnect can give a server one key-value store, shared by the library and the application, and build a server-side response cache on it: a repeated `tools/list`, `server/discover` or (when you ask for it) `resources/read` is answered from the store instead of running the operation again. The OAuth caches — authorization server metadata, signing keys, the metadata proxy's documents — move onto the same store.
 
-::: warning Provisional
-This page documents a feature still under development on the `feature/mcp-2026-07-28` branch. Names and signatures may still change before release. The design rationale lives in `.docs/Storage/Storage Plan.md`.
-:::
-
-The store is [WalKey](https://github.com/paolo-rossi/WalKey) (`Libs/WalKey`): MCPConnect writes no store code of its own, it wires WalKey's stores and wrappers.
+The store is [WalKey](https://github.com/delphi-blocks/WalKey) (`Libs/WalKey`, `89fffc0` or later): MCPConnect writes no store code of its own, it wires WalKey's stores and wrappers. `MCPConnect.dpk` requires its `WalKey` and `WalKeyNeon` packages; a project that compiles MCPConnect from source needs `Libs/WalKey/Source` on its search path.
 
 ## Quick Start
 
@@ -22,7 +18,72 @@ FServer.Plugin.Configure<IStorageConfig>
 
 That is a bounded in-process store and the default cache policies: `server/discover` and the three lists cached for five minutes, `resources/read`, `prompts/get` and `tools/call` not cached at all.
 
-Configure `IStorageConfig` once, then call `ApplyConfig`. `ApplyConfig` builds the store and the cache **once**; a second call changes nothing.
+Configure `IStorageConfig` once, then call `ApplyConfig`. `ApplyConfig` builds the store and the cache **once**; a second call changes nothing. Its place among the other plugins is free: it finds `IMCPConfig` (whose `Subscriptions` invalidate the cache) and `IOAuthConfig` whether they were configured before or after it.
+
+The design-time wizard (**File > New > Other > MCPConnect > MCP Server Application Wizard**) offers the same choice on its *Storage* page — none, in memory, or files in a folder next to the executable, with or without the response cache — and `Demo/MCPServer` runs on a FileTree store with caching on.
+
+## A Complete Configuration
+
+A server over HTTP with OAuth, its storage in a folder of its own, and most of the cache options in use:
+
+```pascal
+uses
+  System.SysUtils,
+  JRPC.Core,                          // TJRPCContext
+  MCPConnect.Configuration.MCP,
+  MCPConnect.Configuration.Auth,
+  MCPConnect.Configuration.Storage,
+  MCPConnect.MCP.Types.Base,          // TRequestMetaParams
+  MCPConnect.MCP.Middleware.Caching,  // TMCPCacheOperation
+  MCPConnect.Security.Token.JOSE;
+
+FServer
+  .Plugin.Configure<IMCPConfig>
+    .Server
+      .SetName('docs-server')
+      .SetVersion('1.0.0')
+    .BackToMCP
+    .Tools
+      .RegisterClass(TDocsTools)
+      .RegisterClass(TPlanTools)
+    .BackToMCP
+    .Resources
+      .RegisterClass(TDocsResources)
+    .BackToMCP
+  .ApplyConfig
+
+  .Plugin.Configure<IOAuthConfig>
+    .SetResource('https://mcp.example.com/mcp')
+    .AddAuthorizationServer('https://auth.example.com')
+    .SetTokenValidatorClass(TJoseTokenValidator)
+  .ApplyConfig
+
+  .Plugin.Configure<IStorageConfig>
+    // A folder nothing else writes to, next to the executable (<exe>.storage):
+    // destroying the store empties it
+    .UseFileTree(ChangeFileExt(ParamStr(0), '.storage'))
+    // Collections land in docs_cache, docs_app, ... rather than mcpconnect_*
+    .SetKeyPrefix('docs')
+    // server/discover and the three lists, five minutes each (the defaults)
+    .EnableResponseCaching
+    // The static docs only, for an hour
+    .SetCachePolicy(TMCPCacheOperation.ReadResource, 3600)
+    .SetCacheFilter(TMCPCacheOperation.ReadResource,
+      function (AContext: TJRPCContext; AParams: TRequestMetaParams;
+        const ATarget: string): Boolean
+      begin
+        Result := ATarget.StartsWith('doc://');
+      end)
+    // Two tools without side effects, for thirty seconds
+    .EnableToolCallCaching(['search_docs', 'get_page'], 30)
+    // Not mirrored into MCPConnect.Metrics; Stats still counts
+    .SetCacheMetrics(False)
+  .ApplyConfig;
+```
+
+With OAuth on, each entry of the lists, the reads and the calls belongs to one caller (issuer, subject, client id, scope); `server/discover` is shared. The signing keys and the authorization server metadata move into the same folder, under `docs_oauth-keys` and `docs_oauth-metadata`.
+
+For a store several servers share, `SetStore` takes any `IKeyValue` (WalKey's NATS store, or a wrapper stack you built) in place of `UseFileTree`; `SetNearCache` then keeps a local copy of what was read. Over memory, `SetMaxEntries` bounds the store.
 
 ## The Store
 
@@ -45,17 +106,89 @@ private
   [Context] FStorage: TMCPStorage;
 public
   [McpTool('set_version', 'Remembers the Delphi version you use')]
-  function SetVersion(const version: string): string;
+  function SetVersion([McpParam('version', 'The Delphi version')] const AVersion: string): string;
 end;
 
-function TPrefsTools.SetVersion(const version: string): string;
+function TPrefsTools.SetVersion(const AVersion: string): string;
 begin
-  FStorage.Collection(MCP_COLLECTION_APP).Put('default:delphi.version', version);
+  FStorage.Collection(MCP_COLLECTION_APP).Put('default:delphi.version', AVersion);
   Result := 'saved';
 end;
 ```
 
 `Collection(Name)` is a view of one collection; `Typed<T>(Name)` reads and writes Delphi types through Neon, with the same JSON shape as every other MCP payload. `IStorageConfig.Storage` answers the same object outside a request.
+
+`MCP_COLLECTION_APP` (`app`) is the collection kept for the application; the library's own (`cache`, `cache-gen`, `oauth-*`) are better left alone. Any other name of your own works as well: it is prefixed like the rest.
+
+### Typed storage
+
+`Typed<T>` gives a store of `T` — a record or a class — over one collection, through WalKey's `IKVEntityAdapter<T>`:
+
+```pascal
+uses
+  MCPConnect.Storage,
+  WalKey.Adapters.Entity;   // IKVEntityAdapter<T>
+
+type
+  TPlanPreferences = record
+    DailyGoal: Integer;
+    Focus: string;
+    UpdatedAt: TDateTime;
+  end;
+
+  TPlanTools = class
+  private const
+    PlanKey = 'default:plan';
+  private
+    [Context] FStorage: TMCPStorage;
+    function Plans: IKVEntityAdapter<TPlanPreferences>;
+  public
+    [McpTool('set_daily_goal', 'Remembers how many tasks the user wants to complete each day')]
+    function SetDailyGoal(
+      [McpParam('goal', 'Tasks to complete each day')] AGoal: Integer;
+      [McpParam('focus', 'Optional area to focus on')] const AFocus: string = ''
+    ): string;
+
+    [McpTool('get_daily_goal', 'Reads back the daily goal, 0 when none was set', 'readonly')]
+    function GetDailyGoal: Integer;
+  end;
+
+function TPlanTools.Plans: IKVEntityAdapter<TPlanPreferences>;
+begin
+  Result := FStorage.Typed<TPlanPreferences>(MCP_COLLECTION_APP);
+end;
+
+function TPlanTools.SetDailyGoal(AGoal: Integer; const AFocus: string): string;
+var
+  LPlan: TPlanPreferences;
+begin
+  LPlan := Plans.GetDef(PlanKey, Default(TPlanPreferences));
+  LPlan.DailyGoal := AGoal;
+  LPlan.Focus := AFocus;
+  LPlan.UpdatedAt := Now;
+  Plans.Put(PlanKey, LPlan);
+  Result := 'saved';
+end;
+
+function TPlanTools.GetDailyGoal: Integer;
+var
+  LPlan: TPlanPreferences;
+begin
+  if Plans.TryGet(PlanKey, LPlan) then
+    Result := LPlan.DailyGoal
+  else
+    Result := 0;
+end;
+```
+
+* What is stored is the JSON Neon writes with MCPConnect's configuration (`MCPNeonConfig`): camelCase, `{"dailyGoal":5,"focus":"docs","updatedAt":"..."}`. Pass a configuration as the second argument of `Typed<T>` for another shape — both sides must use the same one.
+* `Get` answers `Default(T)` on a miss (a zeroed record, `nil` for a class), `TryGet` says whether the key was there, `GetDef` takes the value to answer instead. For a class, what they return is yours to free.
+* `Put(Key, Value, TTLSeconds)` expires the entry; without a TTL it stays until deleted (`Delete`) — and, over memory, counts against `MaxEntries` for good (see Caveats).
+* The tool object is built for every call, so the `[Context]` field is all it needs: there is no store to open or close.
+
+`Demo/MCPServer` has a working pair, `set_preferences` / `get_preferences` (`TTodoPreferenceTools` in `MCPServer.Tools.pas`).
+
+The key above is the same for every caller. On a server that authenticates them, put the caller in the key — a hash of the token's issuer and subject, never the raw subject (see Caveats, *Personal data*).
 
 ### Near cache
 
@@ -122,6 +255,7 @@ The partition:
 The cache is a universal middleware (`MW_PRIORITY_CACHING = 3500`). It wraps the operation's typed middleware chain and its handler, so a hit skips **both**:
 
 * every typed middleware of that operation (`IListToolsMiddleware`, `ICallToolMiddleware`, ...): one that audits, counts, or varies its answer per caller does not run on a hit;
+* every universal middleware (`IMCPMiddleware`) inside the cache: one whose priority is above `MW_PRIORITY_CACHING`, which includes one registered without a priority (`MW_PRIORITY_USER`, 5000). What it added to the result on the miss — a `_meta` entry, a timing — is served again from the store. Register it with a priority below 3500 to have it run on hits too;
 * the handler's authorization. That is correct only while **the key captures everything the authorizer varies on**. The built-in authorizer decides on scopes, which the private partition hashes. A custom one (`Security.SetAuthorizer` / `SetAuthorizerClass`) may read any claim, header or the clock: add what it reads to the key with `SetCacheVary`, or leave the operation uncached. `ApplyConfig` logs a warning when a custom authorizer is installed and an enabled operation has no vary hook.
 
 The same holds for anything your tools read that the request does not carry — a user's stored preferences, the time of day. Filter those targets out, vary on them, or do not cache the operation.
@@ -201,10 +335,14 @@ FServer.Plugin.Configure<IStorageConfig>
 
 ## Caveats
 
-* **A `FileTree` root must be dedicated to the store.** `DestroyAll` on a FileTree store deletes every folder under its root, whoever put it there.
+* **A `FileTree` root must be dedicated to the store.** `DestroyAll` on a FileTree store deletes every folder under its root, whoever put it there. Name it after the server (`<exe>.storage`, as the wizard does) rather than a shared `data` or temp folder, and build the path from the executable, not the working directory: a STDIO server runs in whatever directory its client chose.
 * **Names on disk.** Collection folders stay readable (`mcpconnect_cache`); keys longer than 64 characters, or with characters outside `[a-z0-9-_.]`, are stored as `h_<sha256>`. Cache keys always are. That is expected, and no sanitization strategy is needed.
 * **Two servers over one store need a prefix each** (`SetKeyPrefix`). With the default prefix they share the cache and the application collection. The OAuth caches are safe to share either way: they are keyed by issuer and upstream, and say nothing about the caller.
 * **A memory store is bounded, and entries without a TTL are never evicted.** Cache entries always carry a TTL; application data usually does not. When `MaxEntries` is filled by entries without a TTL, every new key is refused — cache writes included (counted, never raised), and your own writes with `EKVStoreError`. Size the limit for your data plus the cache. Data kept in a memory store is also lost on restart: a hosted server that keeps per-user data belongs on FileTree or NATS.
 * **On WalKey, `Supports` is an intent, not a guarantee.** WalKey does not forward capabilities through wrappers, and some wrappers declare one they can honour only when the store under them has it. Check capabilities on `TMCPStorage.Raw`, never on the prefixed `Store`, and be ready for `EKVStoreError` from the call itself.
 * **No background culler.** The memory store sheds expired entries on its own as it is written to; a FileTree store keeps expired files (they read as misses) until you call `TMCPStorage.Cull` from your own timer.
+* **A cache hit skips the operation's middleware and its authorization.** The key must capture everything the authorizer varies on; a custom authorizer needs `SetCacheVary` or an uncached operation. See [A hit skips the operation](#a-hit-skips-the-operation).
+* **No identity, no cache.** An accepted token without a subject bypasses the cache; see [Who an entry is for](#who-an-entry-is-for).
+* **`server/discover` is cached per listen bit**, so a transport that cannot stream is never promised `listChanged`; see *`server/discover` and the listen bit* above.
+* **The store is part of what you trust** once OAuth uses it: whoever can write to it can plant signing keys. See [OAuth Caches](#oauth-caches).
 * **Personal data.** Anything stored per user is personal data on a hosted server: key it by a hash, never the raw subject, and give users a way to see and delete it.

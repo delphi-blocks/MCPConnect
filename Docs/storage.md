@@ -1,6 +1,6 @@
 # Storage and Response Caching
 
-MCPConnect can give a server one key-value store, shared by the library and the application, and build a server-side response cache on it: a repeated `tools/list`, `server/discover` or (when you ask for it) `resources/read` is answered from the store instead of running the operation again.
+MCPConnect can give a server one key-value store, shared by the library and the application, and build a server-side response cache on it: a repeated `tools/list`, `server/discover` or (when you ask for it) `resources/read` is answered from the store instead of running the operation again. The OAuth caches — authorization server metadata, signing keys, the metadata proxy's documents — move onto the same store.
 
 ::: warning Provisional
 This page documents a feature still under development on the `feature/mcp-2026-07-28` branch. Names and signatures may still change before release. The design rationale lives in `.docs/Storage/Storage Plan.md`.
@@ -165,11 +165,45 @@ A store that refuses a write, a stored value that does not read back, a generati
 
 `SetCacheMetrics(False)` turns the mirror off, for a server whose metrics are meant for something else; `Stats` counts either way.
 
+## OAuth Caches
+
+With OAuth configured (see [OAuth](oauth.md)), the server caches three things it fetches from the identity provider. With storage configured too, all three live in the store, so every server over the same store — other processes, other machines over NATS — reuses what one of them fetched:
+
+| What | Collection | Key | TTL |
+|---|---|---|---|
+| Authorization server metadata | `oauth-metadata` | the normalized issuer (`h_<sha256>` past 200 characters) | `MetadataTTL`, 24 h |
+| JSON Web Key Set | `oauth-keys` | the same | `KeysTTL` (`SetKeyCacheTTL`), 1 h |
+| Metadata proxy documents | `oauth-metadata-proxy` | `h_<sha256>` of upstream and proxy URL | 300 s |
+
+Nothing to configure: the two plugins find each other, **in either order**. Whichever of `IStorageConfig` and `IOAuthConfig` is applied second completes the wiring, and applying either again changes nothing.
+
+```pascal
+FServer.Plugin.Configure<IOAuthConfig>
+  .SetResource('https://mcp.example.com/mcp')
+  .AddAuthorizationServer('https://auth.example.com')
+  .SetTokenValidatorClass(TJoseTokenValidator)
+.ApplyConfig;
+
+FServer.Plugin.Configure<IStorageConfig>
+  .SetStore(LNatsStore)      // shared by every instance of the server
+.ApplyConfig;
+```
+
+* **Only the default metadata provider moves.** It is replaced by one built over the store, with the same TTLs, refresh interval and timeout. A provider you installed with `SetMetadataProvider` is kept as it is; build it with the store yourself (`TOAuthMetadataProvider.Create(Storage.Store)`) if it should share. The proxy cache always moves: it belongs to the configuration.
+* **Stale-if-error survives.** An expired store entry is a miss, so each provider also keeps the last copy it read or fetched. When the identity provider cannot be reached, that copy keeps being served, exactly as without a store.
+* **The issuer check runs on the way out of the store too.** A stored metadata document that does not declare the issuer it is stored under is ignored and refetched. Redirects are still refused on every fetch.
+* **The store becomes part of what you trust.** Whoever can write to it can plant signing keys a validator will accept. A shared store must be as protected as the server's own configuration.
+* **Wall-clock TTL.** In process, an entry's age is measured with a monotonic tick; in the store, by the store's TTL, which is wall-clock time. That is what a store shared between processes can offer, and the TTLs are short enough for it not to matter.
+* **A TTL of zero or less stays in process.** A store reads 0 as "no expiry", the opposite of what it means to the provider.
+* **A store that fails does not fail a request.** A refused write or a failed read is logged and the entry is kept in process; it is never a reason to reject a token.
+* `IOAuthMetadataProvider.Invalidate` and `TOAuthConfig.ClearProxyCache` delete from the store as well, so every server over it refetches.
+* The unknown-key-id rate limit (`KeysRefreshInterval`) stays per process. A key rotation one server fetched reaches the others through the store, without a request of their own.
+
 ## Caveats
 
 * **A `FileTree` root must be dedicated to the store.** `DestroyAll` on a FileTree store deletes every folder under its root, whoever put it there.
 * **Names on disk.** Collection folders stay readable (`mcpconnect_cache`); keys longer than 64 characters, or with characters outside `[a-z0-9-_.]`, are stored as `h_<sha256>`. Cache keys always are. That is expected, and no sanitization strategy is needed.
-* **Two servers over one store need a prefix each** (`SetKeyPrefix`). With the default prefix they share the cache and the application collection.
+* **Two servers over one store need a prefix each** (`SetKeyPrefix`). With the default prefix they share the cache and the application collection. The OAuth caches are safe to share either way: they are keyed by issuer and upstream, and say nothing about the caller.
 * **A memory store is bounded, and entries without a TTL are never evicted.** Cache entries always carry a TTL; application data usually does not. When `MaxEntries` is filled by entries without a TTL, every new key is refused — cache writes included (counted, never raised), and your own writes with `EKVStoreError`. Size the limit for your data plus the cache. Data kept in a memory store is also lost on restart: a hosted server that keeps per-user data belongs on FileTree or NATS.
 * **On WalKey, `Supports` is an intent, not a guarantee.** WalKey does not forward capabilities through wrappers, and some wrappers declare one they can honour only when the store under them has it. Check capabilities on `TMCPStorage.Raw`, never on the prefixed `Store`, and be ready for `EKVStoreError` from the call itself.
 * **No background culler.** The memory store sheds expired entries on its own as it is written to; a FileTree store keeps expired files (they read as misses) until you call `TMCPStorage.Cull` from your own timer.

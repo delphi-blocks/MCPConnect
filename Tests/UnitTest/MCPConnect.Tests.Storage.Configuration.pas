@@ -14,8 +14,8 @@
 
 /// <summary>
 ///   IStorageConfig (MCPConnect.Configuration.Storage): what ApplyConfig
-///   builds and registers, that it does so once, the default policies, and
-///   what it refuses.
+///   builds and registers, that it does so once, the default policies, what
+///   it refuses, and the OAuth caches it moves onto the store.
 /// </summary>
 unit MCPConnect.Tests.Storage.Configuration;
 
@@ -25,6 +25,7 @@ uses
   System.SysUtils,
   DUnitX.TestFramework,
 
+  MCPConnect.Configuration.Auth,
   MCPConnect.Tests.MCP.Middleware.Caching;
 
 type
@@ -40,6 +41,20 @@ type
     ///   How many shared objects of class AClass the server holds.
     /// </summary>
     function SharedOf(AClass: TClass): Integer;
+
+    /// <summary>
+    ///   Configures OAuth on the server (no request is sent, so nothing is
+    ///   fetched), optionally applying it.
+    /// </summary>
+    procedure ConfigureOAuth(AApply: Boolean = True);
+
+    function OAuth: TOAuthConfig;
+
+    /// <summary>
+    ///   Whether the OAuth configuration's caches are on the storage's store:
+    ///   the proxy cache, and the metadata provider.
+    /// </summary>
+    procedure AssertOAuthOnTheStore;
   public
     [Test]
     procedure TestStorageAloneRegistersNoMiddleware();
@@ -67,6 +82,20 @@ type
     procedure TestNearCacheOverMemoryIsAccepted();
     [Test]
     procedure TestCachingConnectsToSubscriptions();
+    [Test]
+    procedure TestOAuthIsConnectedWhenStorageIsAppliedFirst();
+    [Test]
+    procedure TestOAuthIsConnectedWhenStorageIsAppliedSecond();
+    [Test]
+    procedure TestOAuthConfiguredButNotYetAppliedIsConnected();
+    [Test]
+    procedure TestTheReplacedProviderKeepsItsSettings();
+    [Test]
+    procedure TestAnExplicitMetadataProviderIsKept();
+    [Test]
+    procedure TestASecondApplyConfigLeavesTheOAuthWiringAlone();
+    [Test]
+    procedure TestStorageAloneCreatesNoOAuthConfiguration();
   end;
 
 implementation
@@ -81,6 +110,7 @@ uses
   WalKey.Stores.Memory,
   WalKey.Wrappers,
 
+  MCPConnect.Configuration.Core,
   MCPConnect.Configuration.MCP,
   MCPConnect.Configuration.Storage,
   MCPConnect.JRPC.Middleware,
@@ -91,6 +121,7 @@ uses
   MCPConnect.MCP.Types.Tools,
   MCPConnect.MCP.Types.Prompts,
   MCPConnect.MCP.Types.Resources,
+  MCPConnect.Security.Jwks,
   MCPConnect.Storage;
 
 type
@@ -132,6 +163,34 @@ begin
   for LObject in FServer.Middleware.SharedObjects do
     if LObject.ClassType = AClass then
       Inc(Result);
+end;
+
+procedure TStorageConfigurationTest.ConfigureOAuth(AApply: Boolean);
+var
+  LConfig: IOAuthConfig;
+begin
+  LConfig := FServer.Plugin.Configure<IOAuthConfig>
+    .SetResource('https://mcp.example.com/mcp')
+    .AddAuthorizationServer('https://idp.example.com');
+
+  if AApply then
+    LConfig.ApplyConfig;
+end;
+
+function TStorageConfigurationTest.OAuth: TOAuthConfig;
+begin
+  Result := FServer.GetConfiguration<TOAuthConfig>;
+end;
+
+procedure TStorageConfigurationTest.AssertOAuthOnTheStore;
+var
+  LProvider: TOAuthMetadataProvider;
+begin
+  Assert.IsTrue(OAuth.Store = Storage.Storage.Store, 'the OAuth configuration has the store');
+  Assert.IsTrue(OAuth.ProxyCache.Store = Storage.Storage.Store, 'the proxy cache is on it');
+
+  LProvider := OAuth.MetadataProvider as TOAuthMetadataProvider;
+  Assert.IsTrue(LProvider.Store = Storage.Storage.Store, 'and so is the metadata provider');
 end;
 
 procedure TStorageConfigurationTest.TestStorageAloneRegistersNoMiddleware;
@@ -376,6 +435,116 @@ begin
 
   Storage.EnableResponseCaching.ApplyConfig;
   Assert.IsTrue(Assigned(LMCP.Subscriptions.CacheInvalidation));
+end;
+
+procedure TStorageConfigurationTest.TestOAuthIsConnectedWhenStorageIsAppliedFirst;
+begin
+  ConfigureServer(False);
+  Storage.UseMemory.ApplyConfig;
+
+  ConfigureOAuth;
+
+  AssertOAuthOnTheStore;
+end;
+
+procedure TStorageConfigurationTest.TestOAuthIsConnectedWhenStorageIsAppliedSecond;
+begin
+  ConfigureServer(False);
+  ConfigureOAuth;
+  Assert.IsNull(OAuth.Store, 'in process until storage arrives');
+  Assert.IsNull(OAuth.ProxyCache.Store);
+
+  Storage.UseMemory.ApplyConfig;
+
+  AssertOAuthOnTheStore;
+end;
+
+procedure TStorageConfigurationTest.TestOAuthConfiguredButNotYetAppliedIsConnected;
+begin
+  // AddAuthorizationServer already registers the middleware, so OAuth works
+  // without its ApplyConfig: the storage side connects it anyway
+  ConfigureServer(False);
+  ConfigureOAuth(False);
+
+  Storage.UseMemory.ApplyConfig;
+
+  AssertOAuthOnTheStore;
+end;
+
+procedure TStorageConfigurationTest.TestTheReplacedProviderKeepsItsSettings;
+var
+  LBefore: IOAuthCacheableMetadataProvider;
+  LAfter: IOAuthCacheableMetadataProvider;
+begin
+  ConfigureServer(False);
+  ConfigureOAuth;
+  FServer.Plugin.Configure<IOAuthConfig>.SetKeyCacheTTL(120);
+
+  // Tuned through the provider itself, as only MetadataProvider allows
+  LBefore := OAuth.MetadataProvider as IOAuthCacheableMetadataProvider;
+  LBefore.MetadataTTL := 600;
+  LBefore.KeysRefreshInterval := 30;
+  LBefore.RequestTimeout := 2500;
+
+  Storage.UseMemory.ApplyConfig;
+
+  LAfter := OAuth.MetadataProvider as IOAuthCacheableMetadataProvider;
+  Assert.IsFalse(LAfter = LBefore, 'the default provider is replaced');
+  Assert.AreEqual(600, LAfter.MetadataTTL);
+  Assert.AreEqual(120, LAfter.KeysTTL);
+  Assert.AreEqual(30, LAfter.KeysRefreshInterval);
+  Assert.AreEqual(2500, LAfter.RequestTimeout);
+end;
+
+procedure TStorageConfigurationTest.TestAnExplicitMetadataProviderIsKept;
+var
+  LMine: IOAuthMetadataProvider;
+begin
+  ConfigureServer(False);
+  LMine := TOAuthMetadataProvider.Create;
+  ConfigureOAuth(False);
+  FServer.Plugin.Configure<IOAuthConfig>
+    .SetMetadataProvider(LMine)
+  .ApplyConfig;
+
+  Storage.UseMemory.ApplyConfig;
+
+  Assert.IsTrue(OAuth.MetadataProvider = LMine, 'an explicit provider is never replaced');
+  Assert.IsNull((LMine as TOAuthMetadataProvider).Store);
+  Assert.IsTrue(OAuth.ProxyCache.Store = Storage.Storage.Store,
+    'the proxy cache is the configuration''s own, so it moves');
+end;
+
+procedure TStorageConfigurationTest.TestASecondApplyConfigLeavesTheOAuthWiringAlone;
+var
+  LProvider: IOAuthMetadataProvider;
+  LProxyCache: TOAuthMetadataProxyCache;
+begin
+  ConfigureServer(False);
+  Storage.UseMemory.ApplyConfig;
+  ConfigureOAuth;
+  LProvider := OAuth.MetadataProvider;
+  LProxyCache := OAuth.ProxyCache;
+
+  Storage.ApplyConfig;
+  FServer.Plugin.Configure<IOAuthConfig>.ApplyConfig;
+
+  Assert.IsTrue(OAuth.MetadataProvider = LProvider, 'the provider is not rebuilt');
+  Assert.IsTrue(OAuth.ProxyCache = LProxyCache, 'nor the proxy cache');
+  Assert.AreEqual(1, SharedOf(TMCPStorage));
+  AssertOAuthOnTheStore;
+end;
+
+procedure TStorageConfigurationTest.TestStorageAloneCreatesNoOAuthConfiguration;
+var
+  LConfig: TJRPCConfiguration;
+begin
+  // Looking for an OAuth configuration must not create one
+  ConfigureServer(False);
+  Storage.UseMemory.ApplyConfig;
+
+  for LConfig in FServer.GetConfigurations do
+    Assert.IsFalse(LConfig is TOAuthConfig, 'no OAuth configuration was asked for');
 end;
 
 end.

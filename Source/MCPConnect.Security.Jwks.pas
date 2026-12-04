@@ -19,7 +19,9 @@ uses
   System.SysUtils, System.Classes, System.JSON, System.SyncObjs,
   System.Generics.Collections,
 
-  Neon.Core.Attributes;
+  Neon.Core.Attributes,
+
+  WalKey.Core;
 
 {$SCOPEDENUMS ON}
 
@@ -44,6 +46,33 @@ const
 
   /// <summary>Well-known segment of the OpenID Connect Discovery document.</summary>
   OAUTH_DISCOVERY_PATH = '/.well-known/openid-configuration';
+
+  /// <summary>
+  ///   How long the metadata proxy keeps an upstream document, in seconds. Also
+  ///   the max-age it tells clients, so the two copies go stale together.
+  /// </summary>
+  OAUTH_PROXY_CACHE_TTL = 300;
+
+  /// <summary>
+  ///   How many upstream documents an in-process proxy cache holds at once. One
+  ///   per proxying configuration, so this is a safety net: past it the stale
+  ///   entries go first, then the oldest. A store-backed cache is bounded by the
+  ///   TTL instead.
+  /// </summary>
+  OAUTH_PROXY_CACHE_MAX_ENTRIES = 16;
+
+  /// <summary>
+  ///   The version of what the shared caches write into a store. A value of
+  ///   another version reads as a miss, so a format change never needs a
+  ///   migration: the old entries are refetched and leave by TTL.
+  /// </summary>
+  OAUTH_STORE_FORMAT = 1;
+
+  /// <summary>
+  ///   The longest normalized issuer kept verbatim as a store key; a longer one
+  ///   is stored as 'h_' and its SHA-256.
+  /// </summary>
+  OAUTH_STORE_KEY_MAX_LENGTH = 200;
 
 resourcestring
   SOAuthIssuerRequired = 'An issuer URL is required to retrieve the authorization server metadata';
@@ -236,21 +265,49 @@ type
   ///   was requested for (RFC 8414 §3.3), and redirects are refused rather than followed,
   ///   so the URL a document is retrieved from is always the URL it was asked for. Those
   ///   two together are what make the "jwks_uri" it names safe to fetch keys from.
+  ///
+  ///   Built with a store, the two caches are shared through it (collections
+  ///   MCP_COLLECTION_OAUTH_METADATA and MCP_COLLECTION_OAUTH_KEYS): every provider
+  ///   over the same store, in this process or another, reuses what one of them
+  ///   fetched, and the store's TTL decides when it is fetched again. That TTL is
+  ///   wall-clock time, where the in-process cache measures age with a monotonic
+  ///   tick: unavoidable for a store shared between processes. The in-process copy
+  ///   is kept all the same, as the stale-if-error fallback - an expired store
+  ///   entry is a miss, and an unreachable identity provider must still not
+  ///   invalidate every session. A TTL of zero or less bypasses the store, since a
+  ///   store reads zero as "no expiry".
   /// </remarks>
   TOAuthMetadataProvider = class(TInterfacedObject, IOAuthMetadataProvider, IOAuthCacheableMetadataProvider)
   private type
     TMetadataEntry = class
       Metadata: TOAuthServerMetadata;
-      /// <summary>The candidate URL this document actually came from.</summary>
+
+      /// <summary>
+      ///   The candidate URL this document actually came from.
+      /// </summary>
       DiscoveryUrl: string;
-      /// <summary>Monotonic tick, not wall time - see IsExpired.</summary>
+
+      /// <summary>
+      ///   Monotonic tick, not wall time - see IsExpired.
+      /// </summary>
       FetchedAt: UInt64;
+
+      /// <summary>
+      ///   The store value this entry was decoded from or written as, so that
+      ///   reading the same value again needs no decoding. Empty without a store.
+      /// </summary>
+      Source: string;
     end;
 
     TKeysEntry = class
       Keys: TArray<TOAuthJsonWebKey>;
       FetchedAt: UInt64;
       LastAttemptAt: UInt64;
+
+      /// <summary>
+      ///   See TMetadataEntry.Source.
+      /// </summary>
+      Source: string;
     end;
   private
     FLock: TCriticalSection;
@@ -260,9 +317,11 @@ type
     FKeysTTL: Integer;
     FKeysRefreshInterval: Integer;
     FRequestTimeout: Integer;
+    FStore: IKeyValue;
 
-    class function NormalizeIssuer(const AIssuer: string): string; static;
-    /// <summary>Milliseconds since this process started; never goes backwards.</summary>
+    /// <summary>
+    ///   Milliseconds since this process started; never goes backwards.
+    /// </summary>
     class function Ticks: UInt64; static;
     class function IsExpired(AFetchedAt: UInt64; ATTLSeconds: Integer): Boolean; static;
 
@@ -271,9 +330,46 @@ type
     function KnownDiscoveryUrl(const AKey: string): string;
     function FetchKeys(const AIssuer: string): TArray<TOAuthJsonWebKey>;
     function EnsureKeys(const AIssuer: string; AForceRefresh: Boolean): TArray<TOAuthJsonWebKey>;
-    procedure StoreMetadata(const AKey: string; const AMetadata: TOAuthServerMetadata; const ADiscoveryUrl: string);
-    procedure StoreKeys(const AKey: string; const AKeys: TArray<TOAuthJsonWebKey>);
+    procedure StoreMetadata(const AKey: string; const AMetadata: TOAuthServerMetadata;
+      const ADiscoveryUrl, ASource: string);
+    procedure StoreKeys(const AKey: string; const AKeys: TArray<TOAuthJsonWebKey>; const ASource: string;
+      AFetched: Boolean);
     function TryGetCachedMetadata(const AKey: string; out AMetadata: TOAuthServerMetadata): Boolean;
+
+    /// <summary>
+    ///   Whether a cache with this TTL goes through the store: there is one, and
+    ///   the TTL is positive.
+    /// </summary>
+    function UsesStore(ATTLSeconds: Integer): Boolean;
+
+    /// <summary>
+    ///   Reads one shared value. A store that fails is a miss, logged: the store
+    ///   is an optimisation, never a reason to reject a token.
+    /// </summary>
+    function TryReadShared(const ACollection, AKey: string; out AValue: string): Boolean;
+
+    /// <summary>
+    ///   Writes one shared value with ATTLSeconds. A store that refuses is
+    ///   logged and otherwise ignored.
+    /// </summary>
+    /// <returns>
+    ///   AValue when it was written, '' when the store refused it.
+    /// </returns>
+    function WriteShared(const ACollection, AKey, AValue: string; ATTLSeconds: Integer): string;
+
+    function TryLocalMetadataFrom(const AKey, ASource: string; out AMetadata: TOAuthServerMetadata): Boolean;
+    function EncodeMetadata(const AMetadata: TOAuthServerMetadata; const ADiscoveryUrl: string): string;
+
+    /// <summary>
+    ///   Reads a shared metadata value back. False for anything that is not one,
+    ///   and for a document that does not declare the issuer AKey stands for: the
+    ///   issuer check is repeated on the way out of the store, not only on the
+    ///   way in.
+    /// </summary>
+    function DecodeMetadata(const AKey, AValue: string; out AMetadata: TOAuthServerMetadata;
+      out ADiscoveryUrl: string): Boolean;
+    function EncodeKeys(const AKeys: TArray<TOAuthJsonWebKey>): string;
+    function DecodeKeys(const AValue: string; out AKeys: TArray<TOAuthJsonWebKey>): Boolean;
   protected
     /// <summary>
     ///   Performs the actual HTTP GET. Overridable so that tests can serve documents
@@ -286,7 +382,12 @@ type
     /// </remarks>
     function FetchDocument(const AUrl: string): string; virtual;
   public
-    constructor Create;
+    /// <param name="AStore">
+    ///   The store the metadata and key caches are shared through: a namespaced
+    ///   one (TMCPStorage.Store), the provider picks its collections in it. nil
+    ///   keeps both caches in this instance only.
+    /// </param>
+    constructor Create(const AStore: IKeyValue = nil);
     destructor Destroy; override;
 
     { IOAuthMetadataProvider }
@@ -328,19 +429,148 @@ type
     ///   so every token rejected.
     /// </remarks>
     class function DiscoveryUrlsFor(const AIssuer: string): TArray<string>; static;
+
+    /// <summary>
+    ///   The identity of an issuer: trimmed, trailing slashes stripped, the scheme
+    ///   and the authority lower-cased, the path left exactly as it is.
+    /// </summary>
+    /// <remarks>
+    ///   RFC 8414 §3.3 requires an identical match, and RFC 3986 §3.1 and §3.2.2
+    ///   make only the scheme and the host case-insensitive: two issuers differing
+    ///   in the case of their path are two issuers. Public so that whatever keys
+    ///   something by issuer uses this rule instead of a copy of it.
+    /// </remarks>
+    class function NormalizeIssuer(const AIssuer: string): string; static;
+
+    /// <summary>
+    ///   The key an issuer's metadata and keys are stored under: the normalized
+    ///   issuer, or 'h_' and its SHA-256 when it is longer than
+    ///   OAUTH_STORE_KEY_MAX_LENGTH.
+    /// </summary>
+    class function StoreKeyFor(const AIssuer: string): string; static;
+
+    /// <summary>
+    ///   The store the caches are shared through; nil when there is none.
+    /// </summary>
+    property Store: IKeyValue read FStore;
+  end;
+
+  /// <summary>
+  ///   The upstream metadata documents the metadata proxy republishes, kept for a
+  ///   while: every client of one server asks for the same document, and it changes
+  ///   about never.
+  /// </summary>
+  /// <remarks>
+  ///   One per OAuth configuration, so per server (TOAuthConfig owns it); built with
+  ///   a store, shared through it with every server over the same store
+  ///   (collection MCP_COLLECTION_OAUTH_PROXY).
+  ///   Keyed by the pair that decides what a stored document says - the upstream it
+  ///   was fetched from, and the proxy URL its "issuer" was rewritten to - so two
+  ///   servers sharing an upstream but publishing at different URLs keep their own
+  ///   copy, in the store as in memory. A key is built from configuration and never
+  ///   from anything a client sends.
+  /// </remarks>
+  TOAuthMetadataProxyCache = class
+  private type
+    TEntry = class
+      Content: string;
+
+      /// <summary>
+      ///   Monotonic tick, not wall time - see IsFresh.
+      /// </summary>
+      FetchedAt: UInt64;
+    end;
+  private
+    FLock: TCriticalSection;
+    FEntries: TObjectDictionary<string, TEntry>;
+
+    /// <summary>
+    ///   The store keys this instance has read or written, which is what Clear
+    ///   deletes: a store behind a prefix cannot drop a whole collection.
+    /// </summary>
+    FTouched: TList<string>;
+    FTTLSeconds: Integer;
+    FMaxEntries: Integer;
+    FStore: IKeyValue;
+    function IsFresh(AEntry: TEntry): Boolean;
+    procedure MakeRoom;
+    function Touch(const AKey: string): string;
+  public
+    /// <param name="AStore">
+    ///   The store to share the documents through (a namespaced one, as for
+    ///   TOAuthMetadataProvider); nil keeps them in this instance.
+    /// </param>
+    /// <param name="ATTLSeconds">
+    ///   How long a document is kept.
+    /// </param>
+    /// <param name="AMaxEntries">
+    ///   The cap of the in-process cache; a store-backed one is bounded by the TTL.
+    /// </param>
+    constructor Create(const AStore: IKeyValue = nil; ATTLSeconds: Integer = OAUTH_PROXY_CACHE_TTL;
+      AMaxEntries: Integer = OAUTH_PROXY_CACHE_MAX_ENTRIES);
+    destructor Destroy; override;
+
+    /// <summary>
+    ///   The cache key of the document fetched from AUpstream and republished
+    ///   with AProxyUrl as its "issuer".
+    /// </summary>
+    class function KeyFor(const AUpstream, AProxyUrl: string): string; static;
+
+    /// <summary>
+    ///   The document under AKey, when one is held and fresh. A store that fails is
+    ///   a miss.
+    /// </summary>
+    function TryGet(const AKey: string; out AContent: string): Boolean;
+
+    /// <summary>
+    ///   Keeps a document. A store that refuses it is logged and otherwise ignored.
+    /// </summary>
+    procedure Put(const AKey, AContent: string);
+
+    /// <summary>
+    ///   Drops every document this cache holds, so the next request for one
+    ///   fetches it again. With a store, deletes the shared entries this instance
+    ///   used, which every other server over the store then misses too.
+    /// </summary>
+    procedure Clear;
+
+    /// <summary>
+    ///   How long a document is kept, in seconds.
+    /// </summary>
+    property TTLSeconds: Integer read FTTLSeconds;
+
+    /// <summary>
+    ///   The store the documents are shared through; nil when there is none.
+    /// </summary>
+    property Store: IKeyValue read FStore;
   end;
 
 implementation
 
 uses
-  System.DateUtils, System.Net.HttpClient,
+  System.DateUtils, System.Net.HttpClient, System.Hash,
 
   Neon.Core.Persistence,
   Neon.Core.Persistence.JSON,
-  Logify;
+  Logify,
+
+  MCPConnect.Storage;
 
 const
   HTTP_STATUS_OK = 200;
+
+  /// <summary>
+  ///   Joins the two halves of a proxy cache key; neither half can contain it.
+  /// </summary>
+  PROXY_CACHE_KEY_SEPARATOR = #10;
+
+/// <summary>
+///   'h_' and the SHA-256 of AValue: a store key of fixed length, whatever AValue is.
+/// </summary>
+function HashedStoreKey(const AValue: string): string;
+begin
+  Result := 'h_' + THashSHA2.GetHashString(AValue, THashSHA2.TSHA2Version.SHA256);
+end;
 
 /// <summary>
 ///   Both documents map their members through explicit [NeonProperty] names, so no
@@ -399,9 +629,10 @@ end;
 
 { TOAuthMetadataProvider }
 
-constructor TOAuthMetadataProvider.Create;
+constructor TOAuthMetadataProvider.Create(const AStore: IKeyValue);
 begin
   inherited Create;
+  FStore := AStore;
   FLock := TCriticalSection.Create;
   FMetadataCache := TObjectDictionary<string, TMetadataEntry>.Create([doOwnsValues]);
   FKeysCache := TObjectDictionary<string, TKeysEntry>.Create([doOwnsValues]);
@@ -478,6 +709,202 @@ begin
     Result := LTrimmed.Substring(0, LPathStart).ToLower + LTrimmed.Substring(LPathStart)
   else
     Result := LTrimmed.ToLower;
+end;
+
+class function TOAuthMetadataProvider.StoreKeyFor(const AIssuer: string): string;
+begin
+  // Verbatim while it fits, so a store can be read by eye; hashed past that, which
+  // also keeps it under any store's key length limit. A URL carries no control
+  // characters, the one other thing a key may not hold.
+  Result := NormalizeIssuer(AIssuer);
+  if Result.Length > OAUTH_STORE_KEY_MAX_LENGTH then
+    Result := HashedStoreKey(Result);
+end;
+
+function TOAuthMetadataProvider.UsesStore(ATTLSeconds: Integer): Boolean;
+begin
+  // A store reads a TTL of zero as "no expiry", the opposite of what zero means
+  // here (expired on arrival): such a cache stays in this instance.
+  Result := Assigned(FStore) and (ATTLSeconds > 0);
+end;
+
+function TOAuthMetadataProvider.TryReadShared(const ACollection, AKey: string;
+  out AValue: string): Boolean;
+begin
+  AValue := '';
+  try
+    Result := FStore.TryGet(StoreKeyFor(AKey), ACollection, AValue);
+  except
+    on E: Exception do
+    begin
+      Logger.LogWarning('OAuth cache: cannot read "%s" from the store: %s', [AKey, E.Message]);
+      AValue := '';
+      Result := False;
+    end;
+  end;
+end;
+
+function TOAuthMetadataProvider.WriteShared(const ACollection, AKey, AValue: string;
+  ATTLSeconds: Integer): string;
+begin
+  Result := '';
+  if AValue = '' then
+    Exit;
+
+  try
+    FStore.Put(StoreKeyFor(AKey), AValue, ACollection, ATTLSeconds);
+    Result := AValue;
+  except
+    on E: Exception do
+      Logger.LogWarning('OAuth cache: cannot write "%s" to the store: %s', [AKey, E.Message]);
+  end;
+end;
+
+function TOAuthMetadataProvider.EncodeMetadata(const AMetadata: TOAuthServerMetadata;
+  const ADiscoveryUrl: string): string;
+var
+  LValue: TJSONObject;
+  LDocument: TJSONValue;
+begin
+  // The document as published, not the mapped record: Raw is what a validator
+  // reads members the record does not map from, and it must survive the trip.
+  Result := '';
+  LDocument := TJSONObject.ParseJSONValue(AMetadata.Raw);
+  if not (LDocument is TJSONObject) then
+  begin
+    LDocument.Free;
+    Exit;
+  end;
+
+  LValue := TJSONObject.Create;
+  try
+    LValue.AddPair('v', TJSONNumber.Create(OAUTH_STORE_FORMAT));
+    LValue.AddPair('discoveryUrl', ADiscoveryUrl);
+    LValue.AddPair('document', LDocument);
+    Result := LValue.ToJSON;
+  finally
+    LValue.Free;
+  end;
+end;
+
+function TOAuthMetadataProvider.DecodeMetadata(const AKey, AValue: string;
+  out AMetadata: TOAuthServerMetadata; out ADiscoveryUrl: string): Boolean;
+var
+  LJSON: TJSONValue;
+  LVersion: Integer;
+  LDocument: TJSONObject;
+begin
+  AMetadata := Default(TOAuthServerMetadata);
+  ADiscoveryUrl := '';
+  Result := False;
+
+  LJSON := TJSONObject.ParseJSONValue(AValue);
+  try
+    if not (LJSON is TJSONObject) then
+      Exit;
+    if not TJSONObject(LJSON).TryGetValue<Integer>('v', LVersion) or (LVersion <> OAUTH_STORE_FORMAT) then
+      Exit;
+    if not TJSONObject(LJSON).TryGetValue<TJSONObject>('document', LDocument) then
+      Exit;
+    TJSONObject(LJSON).TryGetValue<string>('discoveryUrl', ADiscoveryUrl);
+
+    AMetadata := TOAuthServerMetadata.FromJSON(LDocument);
+  finally
+    LJSON.Free;
+  end;
+
+  // The same RFC 8414 §3.3 check TryFetchMetadataFrom applies, once more on the
+  // way out: a value under this key that names another issuer - written by
+  // something else over a shared store - must not choose the "jwks_uri" either.
+  if NormalizeIssuer(AMetadata.Issuer) <> AKey then
+  begin
+    Logger.LogWarning('OAuth cache: the stored metadata of "%s" declares the issuer "%s"; ignored',
+      [AKey, AMetadata.Issuer]);
+    AMetadata := Default(TOAuthServerMetadata);
+    Exit;
+  end;
+
+  Result := True;
+end;
+
+function TOAuthMetadataProvider.EncodeKeys(const AKeys: TArray<TOAuthJsonWebKey>): string;
+var
+  LValue: TJSONObject;
+  LArray: TJSONArray;
+  LKey: TOAuthJsonWebKey;
+  LEntry: TJSONValue;
+begin
+  // Each key as published (Raw), so members the record does not map survive
+  LValue := TJSONObject.Create;
+  try
+    LValue.AddPair('v', TJSONNumber.Create(OAUTH_STORE_FORMAT));
+    LArray := TJSONArray.Create;
+    LValue.AddPair('keys', LArray);
+
+    for LKey in AKeys do
+    begin
+      LEntry := TJSONObject.ParseJSONValue(LKey.Raw);
+      if LEntry is TJSONObject then
+        LArray.AddElement(LEntry)
+      else
+      begin
+        // A key without its published form cannot be stored faithfully: rather
+        // nothing than a set that reads back different
+        LEntry.Free;
+        Exit('');
+      end;
+    end;
+
+    Result := LValue.ToJSON;
+  finally
+    LValue.Free;
+  end;
+end;
+
+function TOAuthMetadataProvider.DecodeKeys(const AValue: string;
+  out AKeys: TArray<TOAuthJsonWebKey>): Boolean;
+var
+  LJSON: TJSONValue;
+  LVersion: Integer;
+  LKeys: TJSONArray;
+  LItem: TJSONValue;
+begin
+  AKeys := [];
+  Result := False;
+
+  LJSON := TJSONObject.ParseJSONValue(AValue);
+  try
+    if not (LJSON is TJSONObject) then
+      Exit;
+    if not TJSONObject(LJSON).TryGetValue<Integer>('v', LVersion) or (LVersion <> OAUTH_STORE_FORMAT) then
+      Exit;
+    if not TJSONObject(LJSON).TryGetValue<TJSONArray>('keys', LKeys) then
+      Exit;
+
+    for LItem in LKeys do
+      if LItem is TJSONObject then
+        AKeys := AKeys + [TOAuthJsonWebKey.FromJSON(TJSONObject(LItem))];
+  finally
+    LJSON.Free;
+  end;
+
+  Result := True;
+end;
+
+function TOAuthMetadataProvider.TryLocalMetadataFrom(const AKey, ASource: string;
+  out AMetadata: TOAuthServerMetadata): Boolean;
+var
+  LEntry: TMetadataEntry;
+begin
+  FLock.Enter;
+  try
+    Result := FMetadataCache.TryGetValue(AKey, LEntry) and (LEntry.Source <> '') and
+      (LEntry.Source = ASource);
+    if Result then
+      AMetadata := LEntry.Metadata;
+  finally
+    FLock.Leave;
+  end;
 end;
 
 class function TOAuthMetadataProvider.Ticks: UInt64;
@@ -718,7 +1145,7 @@ begin
 end;
 
 procedure TOAuthMetadataProvider.StoreMetadata(const AKey: string;
-  const AMetadata: TOAuthServerMetadata; const ADiscoveryUrl: string);
+  const AMetadata: TOAuthServerMetadata; const ADiscoveryUrl, ASource: string);
 var
   LEntry: TMetadataEntry;
 begin
@@ -732,12 +1159,14 @@ begin
     LEntry.Metadata := AMetadata;
     LEntry.DiscoveryUrl := ADiscoveryUrl;
     LEntry.FetchedAt := Ticks;
+    LEntry.Source := ASource;
   finally
     FLock.Leave;
   end;
 end;
 
-procedure TOAuthMetadataProvider.StoreKeys(const AKey: string; const AKeys: TArray<TOAuthJsonWebKey>);
+procedure TOAuthMetadataProvider.StoreKeys(const AKey: string; const AKeys: TArray<TOAuthJsonWebKey>;
+  const ASource: string; AFetched: Boolean);
 var
   LEntry: TKeysEntry;
 begin
@@ -750,7 +1179,11 @@ begin
     end;
     LEntry.Keys := AKeys;
     LEntry.FetchedAt := Ticks;
-    LEntry.LastAttemptAt := Ticks;
+    // A set read from the store cost the identity provider nothing, so it does
+    // not count against the unknown-key-id rate limit
+    if AFetched then
+      LEntry.LastAttemptAt := Ticks;
+    LEntry.Source := ASource;
   finally
     FLock.Leave;
   end;
@@ -777,15 +1210,40 @@ var
   LEntry: TMetadataEntry;
   LMetadata: TOAuthServerMetadata;
   LDiscoveryUrl: string;
+  LShared: Boolean;
+  LSource: string;
 begin
   if AIssuer.Trim = '' then
     raise EOAuthMetadataException.Create(SOAuthIssuerRequired);
 
   LKey := NormalizeIssuer(AIssuer);
+  LShared := UsesStore(MetadataTTL);
 
+  if LShared then
+  begin
+    // The shared copy decides freshness, whoever fetched it. The local entry is
+    // refreshed from it, so it is there to fall back on once the store expires it.
+    if TryReadShared(MCP_COLLECTION_OAUTH_METADATA, LKey, LSource) then
+    begin
+      if TryLocalMetadataFrom(LKey, LSource, Result) then
+        Exit;
+
+      if DecodeMetadata(LKey, LSource, LMetadata, LDiscoveryUrl) then
+      begin
+        StoreMetadata(LKey, LMetadata, LDiscoveryUrl, LSource);
+        Exit(LMetadata);
+      end;
+    end;
+  end;
+
+  // Without a store - or with one that holds nothing for a document it never
+  // took (the write was refused, the store is down) - the local entry's own age
+  // decides. One that came from the store or went into it does not get this
+  // second life: the store expiring it, or Invalidate dropping it, is final.
   FLock.Enter;
   try
-    if FMetadataCache.TryGetValue(LKey, LEntry) and not IsExpired(LEntry.FetchedAt, MetadataTTL) then
+    if FMetadataCache.TryGetValue(LKey, LEntry) and (not LShared or (LEntry.Source = '')) and
+       not IsExpired(LEntry.FetchedAt, MetadataTTL) then
       Exit(LEntry.Metadata);
   finally
     FLock.Leave;
@@ -813,7 +1271,12 @@ begin
     end;
   end;
 
-  StoreMetadata(LKey, LMetadata, LDiscoveryUrl);
+  LSource := '';
+  if LShared then
+    LSource := WriteShared(MCP_COLLECTION_OAUTH_METADATA, LKey,
+      EncodeMetadata(LMetadata, LDiscoveryUrl), MetadataTTL);
+
+  StoreMetadata(LKey, LMetadata, LDiscoveryUrl, LSource);
   Result := LMetadata;
 end;
 
@@ -824,6 +1287,9 @@ var
   LEntry: TKeysEntry;
   LNeedFetch: Boolean;
   LKeys: TArray<TOAuthJsonWebKey>;
+  LShared: Boolean;
+  LLocalSource: string;
+  LSource: string;
 begin
   if AIssuer.Trim = '' then
     raise EOAuthMetadataException.Create(SOAuthIssuerRequired);
@@ -831,24 +1297,32 @@ begin
   Result := [];
   LKey := NormalizeIssuer(AIssuer);
   LNeedFetch := True;
+  LShared := UsesStore(KeysTTL);
+  LLocalSource := '';
 
   FLock.Enter;
   try
     if FKeysCache.TryGetValue(LKey, LEntry) then
     begin
       Result := LEntry.Keys;
+      LLocalSource := LEntry.Source;
 
       if AForceRefresh then
         // An unknown key id may mean the identity provider rotated its keys, but a
         // client sending random key ids must not be able to make this server issue
         // one request to the identity provider per incoming request.
         LNeedFetch := (Ticks - LEntry.LastAttemptAt) >= UInt64(KeysRefreshInterval) * 1000
+      else if LShared and (LEntry.Source <> '') then
+        // The set came from the store or went into it: the store decides, below
+        LNeedFetch := True
       else
+        // No store, or one that never took this set (the write was refused, the
+        // store is down): the local entry's own age decides, as in GetServerMetadata
         LNeedFetch := IsExpired(LEntry.FetchedAt, KeysTTL);
 
       // The attempt is booked while still holding the lock, so that concurrent
       // requests cannot all get past the rate limit at the same time.
-      if LNeedFetch then
+      if LNeedFetch and (AForceRefresh or not LShared) then
         LEntry.LastAttemptAt := Ticks;
     end;
   finally
@@ -857,6 +1331,25 @@ begin
 
   if not LNeedFetch then
     Exit;
+
+  if LShared and TryReadShared(MCP_COLLECTION_OAUTH_KEYS, LKey, LSource) then
+  begin
+    if (LSource <> '') and (LSource = LLocalSource) then
+    begin
+      // The set this instance already holds. Current, unless a key it lacks is
+      // being looked for: then it is the set to refresh, and refreshing it is the
+      // identity provider's business.
+      if not AForceRefresh then
+        Exit;
+    end
+    else if DecodeKeys(LSource, LKeys) then
+    begin
+      // Fetched by another provider over the store - in another process, perhaps
+      // after a rotation this one has not seen yet - so no request is needed
+      StoreKeys(LKey, LKeys, LSource, False);
+      Exit(LKeys);
+    end;
+  end;
 
   // Concurrent lookups that all miss do fetch more than once: nothing books the
   // attempt until an entry exists. StoreKeys is thread-safe and its writes are
@@ -867,6 +1360,8 @@ begin
   except
     on E: Exception do
     begin
+      // stale-if-error, with or without a store: the copy held here outlives the
+      // shared one exactly for this
       if Length(Result) > 0 then
       begin
         Logger.LogWarning('OAuth key set refresh failed for "%s", serving the cached keys: %s',
@@ -880,7 +1375,11 @@ begin
     end;
   end;
 
-  StoreKeys(LKey, LKeys);
+  LSource := '';
+  if LShared then
+    LSource := WriteShared(MCP_COLLECTION_OAUTH_KEYS, LKey, EncodeKeys(LKeys), KeysTTL);
+
+  StoreKeys(LKey, LKeys, LSource, True);
   Result := LKeys;
 end;
 
@@ -943,22 +1442,227 @@ end;
 procedure TOAuthMetadataProvider.Invalidate(const AIssuer: string);
 var
   LKey: string;
+  LKeys: TArray<string>;
 begin
   FLock.Enter;
   try
     if AIssuer.Trim = '' then
     begin
+      // Every issuer this instance knows of: a store behind a prefix cannot be
+      // enumerated or dropped wholesale, and an issuer never asked about here has
+      // nothing of this server's to forget
+      LKeys := FMetadataCache.Keys.ToArray + FKeysCache.Keys.ToArray;
       FMetadataCache.Clear;
       FKeysCache.Clear;
-      Exit;
+    end
+    else
+    begin
+      LKey := NormalizeIssuer(AIssuer);
+      LKeys := [LKey];
+      FMetadataCache.Remove(LKey);
+      FKeysCache.Remove(LKey);
     end;
-
-    LKey := NormalizeIssuer(AIssuer);
-    FMetadataCache.Remove(LKey);
-    FKeysCache.Remove(LKey);
   finally
     FLock.Leave;
   end;
+
+  if not Assigned(FStore) then
+    Exit;
+
+  // From the store too, or the next lookup would read the shared copy straight
+  // back - and so would every other provider over the store
+  for LKey in LKeys do
+    try
+      FStore.Delete(StoreKeyFor(LKey), MCP_COLLECTION_OAUTH_METADATA);
+      FStore.Delete(StoreKeyFor(LKey), MCP_COLLECTION_OAUTH_KEYS);
+    except
+      on E: Exception do
+        Logger.LogWarning('OAuth cache: cannot drop "%s" from the store: %s', [LKey, E.Message]);
+    end;
+end;
+
+{ TOAuthMetadataProxyCache }
+
+constructor TOAuthMetadataProxyCache.Create(const AStore: IKeyValue; ATTLSeconds,
+  AMaxEntries: Integer);
+begin
+  inherited Create;
+  FStore := AStore;
+  FLock := TCriticalSection.Create;
+  FEntries := TObjectDictionary<string, TEntry>.Create([doOwnsValues]);
+  FTouched := TList<string>.Create;
+  FTTLSeconds := ATTLSeconds;
+  FMaxEntries := AMaxEntries;
+end;
+
+destructor TOAuthMetadataProxyCache.Destroy;
+begin
+  FTouched.Free;
+  FEntries.Free;
+  FLock.Free;
+  inherited;
+end;
+
+class function TOAuthMetadataProxyCache.KeyFor(const AUpstream,
+  AProxyUrl: string): string;
+begin
+  // Both halves: the upstream is where the document came from, the proxy URL is the
+  // "issuer" it was rewritten to carry. A stored document is reusable only for a
+  // request that would have produced the same pair.
+  Result := AUpstream + PROXY_CACHE_KEY_SEPARATOR + AProxyUrl;
+end;
+
+function TOAuthMetadataProxyCache.Touch(const AKey: string): string;
+begin
+  // Hashed: the key holds a line feed, which no store key may, and two URLs of
+  // any length
+  Result := HashedStoreKey(AKey);
+
+  FLock.Enter;
+  try
+    if not FTouched.Contains(Result) then
+      FTouched.Add(Result);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TOAuthMetadataProxyCache.IsFresh(AEntry: TEntry): Boolean;
+begin
+  // Age, measured with a clock that only goes forward. The wall clock is not one: an
+  // NTP correction backwards would extend every entry's life by however far it moved.
+  Result := Assigned(AEntry) and
+    ((TThread.GetTickCount64 - AEntry.FetchedAt) < UInt64(FTTLSeconds) * 1000);
+end;
+
+procedure TOAuthMetadataProxyCache.MakeRoom;
+var
+  LStale: TArray<string>;
+  LOldestKey: string;
+  LOldestAt: UInt64;
+  LPair: TPair<string, TEntry>;
+  LKey: string;
+begin
+  // Called under the lock, with the cap reached. The expired entries are dead weight,
+  // so they go first; only if there were none does a live one have to.
+  LStale := [];
+  for LPair in FEntries do
+    if not IsFresh(LPair.Value) then
+      LStale := LStale + [LPair.Key];
+
+  for LKey in LStale do
+    FEntries.Remove(LKey);
+
+  if FEntries.Count < FMaxEntries then
+    Exit;
+
+  LOldestKey := '';
+  LOldestAt := 0;
+  for LPair in FEntries do
+    if (LOldestKey = '') or (LPair.Value.FetchedAt < LOldestAt) then
+    begin
+      LOldestKey := LPair.Key;
+      LOldestAt := LPair.Value.FetchedAt;
+    end;
+
+  if LOldestKey <> '' then
+    FEntries.Remove(LOldestKey);
+end;
+
+function TOAuthMetadataProxyCache.TryGet(const AKey: string; out AContent: string): Boolean;
+var
+  LEntry: TEntry;
+begin
+  AContent := '';
+
+  if Assigned(FStore) then
+  begin
+    try
+      Result := FStore.TryGet(Touch(AKey), MCP_COLLECTION_OAUTH_PROXY, AContent);
+    except
+      on E: Exception do
+      begin
+        Logger.LogWarning('OAuth proxy cache: cannot read from the store: %s', [E.Message]);
+        AContent := '';
+        Result := False;
+      end;
+    end;
+    Exit;
+  end;
+
+  FLock.Enter;
+  try
+    Result := FEntries.TryGetValue(AKey, LEntry) and IsFresh(LEntry);
+    if Result then
+      AContent := LEntry.Content;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TOAuthMetadataProxyCache.Put(const AKey, AContent: string);
+var
+  LEntry: TEntry;
+begin
+  if Assigned(FStore) then
+  begin
+    // A TTL of zero would be "no expiry" to a store: such a document is not kept
+    if FTTLSeconds <= 0 then
+      Exit;
+
+    try
+      FStore.Put(Touch(AKey), AContent, MCP_COLLECTION_OAUTH_PROXY, FTTLSeconds);
+    except
+      on E: Exception do
+        Logger.LogWarning('OAuth proxy cache: cannot write to the store: %s', [E.Message]);
+    end;
+    Exit;
+  end;
+
+  FLock.Enter;
+  try
+    if not FEntries.TryGetValue(AKey, LEntry) then
+    begin
+      if FEntries.Count >= FMaxEntries then
+        MakeRoom;
+      LEntry := TEntry.Create;
+      FEntries.Add(AKey, LEntry);
+    end;
+
+    LEntry.Content := AContent;
+    LEntry.FetchedAt := TThread.GetTickCount64;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TOAuthMetadataProxyCache.Clear;
+var
+  LTouched: TArray<string>;
+  LKey: string;
+begin
+  FLock.Enter;
+  try
+    FEntries.Clear;
+    LTouched := FTouched.ToArray;
+    FTouched.Clear;
+  finally
+    FLock.Leave;
+  end;
+
+  if not Assigned(FStore) then
+    Exit;
+
+  // Deleted rather than hidden behind a generation: the key is built from
+  // configuration, so this instance only ever touches one or two, and a delete
+  // also reaches every other server over the store holding the same document
+  for LKey in LTouched do
+    try
+      FStore.Delete(LKey, MCP_COLLECTION_OAUTH_PROXY);
+    except
+      on E: Exception do
+        Logger.LogWarning('OAuth proxy cache: cannot drop an entry from the store: %s', [E.Message]);
+    end;
 end;
 
 end.

@@ -34,6 +34,8 @@ uses
 
   IdContext, IdHTTPServer, IdCustomHTTPServer,
 
+  WalKey.Core,
+
   MCPConnect.Configuration.MCP,
   MCPConnect.Configuration.Auth,
   MCPConnect.JRPC.Middleware,
@@ -200,8 +202,9 @@ type
   /// <summary>
   ///   The metadata proxy: what it republishes, and - the point of the fixture -
   ///   that the document it caches belongs to the server that fetched it. The cache
-  ///   is per process, so two servers proxying different authorization servers are
-  ///   the case that has to work.
+  ///   is per server (TOAuthConfig.ProxyCache), and shared only through a store the
+  ///   servers share, where two servers proxying different authorization servers
+  ///   are the case that has to work.
   /// </summary>
   [TestFixture]
   TTransportOAuthProxyTest = class(TObject)
@@ -212,8 +215,21 @@ type
     FUpstream: TFakeUpstream;
 
     /// <summary>
-    ///   Builds a server proxying the upstream hosted at APath and asks it for the
-    ///   proxied document, exactly as a client reading discovery would.
+    ///   A server proxying the upstream hosted at APath; with storage over AStore
+    ///   when one is given, applied before OAuth or after it.
+    /// </summary>
+    function NewProxyServer(const AUpstreamPath: string; const AStore: IKeyValue = nil;
+      AStorageFirst: Boolean = True): TMCPServer;
+
+    /// <summary>
+    ///   Asks AServer for the proxied document, exactly as a client reading
+    ///   discovery would.
+    /// </summary>
+    function ProxyDocument(AServer: TMCPServer): TTransportOutcome;
+
+    /// <summary>
+    ///   Builds a server proxying the upstream hosted at APath, asks it for the
+    ///   proxied document and frees it.
     /// </summary>
     function ProxyDocumentOf(const AUpstreamPath: string): TTransportOutcome;
   public
@@ -229,6 +245,16 @@ type
     [Test]
     procedure TestProxy_TheSameUpstreamIsFetchedOnce;
     [Test]
+    procedure TestProxy_TwoServersWithoutAStoreKeepACacheEach;
+    [Test]
+    procedure TestProxy_TwoServersOverOneStoreShareTheDocument;
+    [Test]
+    procedure TestProxy_TheStoreIsUsedWhicheverIsAppliedFirst;
+    [Test]
+    procedure TestProxy_ClearProxyCacheRefetches;
+    [Test]
+    procedure TestProxy_ClearProxyCacheDropsTheSharedEntry;
+    [Test]
     procedure TestProxy_FindsAnAuthorizationServerWithNoOidcDocument;
     [Test]
     procedure TestProxy_RefusesAnIssuerDifferingOnlyInPathCase;
@@ -241,6 +267,9 @@ implementation
 uses
   System.SyncObjs, IdSocketHandle,
 
+  WalKey.Stores.Memory,
+
+  MCPConnect.Configuration.Storage,
   MCPConnect.MCP.Middleware.OAuth;
 
 { TStubTransportWriter }
@@ -821,16 +850,54 @@ begin
   FUpstream := TFakeUpstream.Create;
   FUpstream.PublishIssuer('/idp-a');
   FUpstream.PublishIssuer('/idp-b');
-
-  // The cache outlives a server, so a fixture that did not drop it would pass or
-  // fail on the order its tests happened to run in.
-  TOAuthMiddleware.ClearProxyCache;
 end;
 
 procedure TTransportOAuthProxyTest.TearDown;
 begin
-  TOAuthMiddleware.ClearProxyCache;
   FUpstream.Free;
+end;
+
+function TTransportOAuthProxyTest.NewProxyServer(const AUpstreamPath: string;
+  const AStore: IKeyValue; AStorageFirst: Boolean): TMCPServer;
+
+  procedure ApplyStorage;
+  begin
+    if Assigned(AStore) then
+      Result.Plugin.Configure<IStorageConfig>
+        .SetStore(AStore)
+      .ApplyConfig;
+  end;
+
+begin
+  Result := TMCPServer.Create(nil);
+  try
+    Result.Plugin.Configure<IMCPConfig>
+      .Server
+        .SetName('proxy-test')
+        .SetVersion('1.0.0')
+      .BackToMCP
+    .ApplyConfig;
+
+    if AStorageFirst then
+      ApplyStorage;
+
+    Result.Plugin.Configure<IOAuthConfig>
+      .SetResource(Resource)
+      .EnableMetadataProxy(FUpstream.BaseUrl(AUpstreamPath))
+      .SetTokenValidatorClass(TStubTokenValidator)
+    .ApplyConfig;
+
+    if not AStorageFirst then
+      ApplyStorage;
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+function TTransportOAuthProxyTest.ProxyDocument(AServer: TMCPServer): TTransportOutcome;
+begin
+  Result := ExecuteOn(AServer, 'GET', ProxyUrl, '', '', TTransportProtocol.StreamableHTTP);
 end;
 
 function TTransportOAuthProxyTest.ProxyDocumentOf(
@@ -838,23 +905,9 @@ function TTransportOAuthProxyTest.ProxyDocumentOf(
 var
   LServer: TMCPServer;
 begin
-  LServer := TMCPServer.Create(nil);
+  LServer := NewProxyServer(AUpstreamPath);
   try
-    LServer.Plugin.Configure<IMCPConfig>
-      .Server
-        .SetName('proxy-test')
-        .SetVersion('1.0.0')
-      .BackToMCP
-    .ApplyConfig;
-
-    LServer.Plugin.Configure<IOAuthConfig>
-      .SetResource(Resource)
-      .EnableMetadataProxy(FUpstream.BaseUrl(AUpstreamPath))
-      .SetTokenValidatorClass(TStubTokenValidator)
-    .ApplyConfig;
-
-    Result := ExecuteOn(LServer, 'GET', ProxyUrl, '', '',
-      TTransportProtocol.StreamableHTTP);
+    Result := ProxyDocument(LServer);
   finally
     LServer.Free;
   end;
@@ -923,6 +976,7 @@ end;
 
 procedure TTransportOAuthProxyTest.TestProxy_TheSameUpstreamIsFetchedOnce;
 var
+  LServer: TMCPServer;
   LAfterFirst: Integer;
 begin
   // Keying the cache must not turn it off: the same upstream asked for a second time
@@ -930,14 +984,146 @@ begin
   // as a delta rather than as a total, because how many requests the first answer
   // costs is the discovery walk's business - this upstream publishes at the last of
   // the three URLs it tries.
+  LServer := NewProxyServer('/idp-a');
+  try
+    Assert.AreEqual(200, ProxyDocument(LServer).Code);
+    LAfterFirst := FUpstream.Hits;
+    Assert.IsTrue(LAfterFirst > 0, 'The first answer must have been fetched');
+
+    Assert.AreEqual(200, ProxyDocument(LServer).Code);
+
+    Assert.AreEqual(LAfterFirst, FUpstream.Hits,
+      'The second request must have been served from the cache');
+  finally
+    LServer.Free;
+  end;
+end;
+
+procedure TTransportOAuthProxyTest.TestProxy_TwoServersWithoutAStoreKeepACacheEach;
+var
+  LAfterFirst: Integer;
+begin
+  // The cache belongs to a server's configuration, not to the process: a second
+  // server has nothing cached, and freeing the first one took its cache along
   Assert.AreEqual(200, ProxyDocumentOf('/idp-a').Code);
   LAfterFirst := FUpstream.Hits;
-  Assert.IsTrue(LAfterFirst > 0, 'The first answer must have been fetched');
 
   Assert.AreEqual(200, ProxyDocumentOf('/idp-a').Code);
 
-  Assert.AreEqual(LAfterFirst, FUpstream.Hits,
-    'The second request must have been served from the cache');
+  Assert.AreEqual(2 * LAfterFirst, FUpstream.Hits,
+    'Each server fetched the document for itself');
+end;
+
+procedure TTransportOAuthProxyTest.TestProxy_TwoServersOverOneStoreShareTheDocument;
+var
+  LStore: IKeyValue;
+  LFirst, LSecond: TMCPServer;
+  LAfterFirst: Integer;
+  LOutcome: TTransportOutcome;
+begin
+  LStore := TKVMemoryStore.Create;
+
+  LFirst := NewProxyServer('/idp-a', LStore);
+  try
+    Assert.AreEqual(200, ProxyDocument(LFirst).Code);
+  finally
+    LFirst.Free;
+  end;
+  LAfterFirst := FUpstream.Hits;
+
+  // A server of its own, over the same store: the first one's document is there
+  LSecond := NewProxyServer('/idp-a', LStore);
+  try
+    LOutcome := ProxyDocument(LSecond);
+    Assert.AreEqual(200, LOutcome.Code, LOutcome.Content);
+    Assert.Contains(LOutcome.Content, FUpstream.BaseUrl('/idp-a') + '/authorize', False);
+  finally
+    LSecond.Free;
+  end;
+
+  Assert.AreEqual(LAfterFirst, FUpstream.Hits, 'The second server read the store');
+
+  // And a server proxying another upstream over the same store is not served it
+  LSecond := NewProxyServer('/idp-b', LStore);
+  try
+    LOutcome := ProxyDocument(LSecond);
+    Assert.Contains(LOutcome.Content, FUpstream.BaseUrl('/idp-b') + '/authorize', False);
+  finally
+    LSecond.Free;
+  end;
+end;
+
+procedure TTransportOAuthProxyTest.TestProxy_TheStoreIsUsedWhicheverIsAppliedFirst;
+var
+  LStore: IKeyValue;
+  LServer: TMCPServer;
+  LAfterFirst: Integer;
+begin
+  LStore := TKVMemoryStore.Create;
+
+  // Storage applied after OAuth this time
+  LServer := NewProxyServer('/idp-a', LStore, False);
+  try
+    Assert.IsTrue(Assigned(LServer.GetConfiguration<TOAuthConfig>.ProxyCache.Store),
+      'Applying storage second connects the proxy cache all the same');
+    Assert.AreEqual(200, ProxyDocument(LServer).Code);
+  finally
+    LServer.Free;
+  end;
+  LAfterFirst := FUpstream.Hits;
+
+  LServer := NewProxyServer('/idp-a', LStore, True);
+  try
+    Assert.AreEqual(200, ProxyDocument(LServer).Code);
+  finally
+    LServer.Free;
+  end;
+
+  Assert.AreEqual(LAfterFirst, FUpstream.Hits);
+end;
+
+procedure TTransportOAuthProxyTest.TestProxy_ClearProxyCacheRefetches;
+var
+  LServer: TMCPServer;
+  LAfterFirst: Integer;
+begin
+  LServer := NewProxyServer('/idp-a');
+  try
+    Assert.AreEqual(200, ProxyDocument(LServer).Code);
+    LAfterFirst := FUpstream.Hits;
+
+    LServer.GetConfiguration<TOAuthConfig>.ClearProxyCache;
+    Assert.AreEqual(200, ProxyDocument(LServer).Code);
+
+    Assert.AreEqual(2 * LAfterFirst, FUpstream.Hits);
+  finally
+    LServer.Free;
+  end;
+end;
+
+procedure TTransportOAuthProxyTest.TestProxy_ClearProxyCacheDropsTheSharedEntry;
+var
+  LStore: IKeyValue;
+  LFirst, LSecond: TMCPServer;
+  LAfterFirst: Integer;
+begin
+  // The prefix wrapper cannot drop a collection, so Clear deletes the entries it
+  // used - which every other server over the store then misses as well
+  LStore := TKVMemoryStore.Create;
+  LFirst := NewProxyServer('/idp-a', LStore);
+  LSecond := NewProxyServer('/idp-a', LStore);
+  try
+    Assert.AreEqual(200, ProxyDocument(LFirst).Code);
+    LAfterFirst := FUpstream.Hits;
+
+    LFirst.GetConfiguration<TOAuthConfig>.ClearProxyCache;
+    Assert.AreEqual(200, ProxyDocument(LSecond).Code);
+
+    Assert.AreEqual(2 * LAfterFirst, FUpstream.Hits);
+  finally
+    LSecond.Free;
+    LFirst.Free;
+  end;
 end;
 
 procedure TTransportOAuthProxyTest.TestProxy_IsCacheableByTheClientToo;

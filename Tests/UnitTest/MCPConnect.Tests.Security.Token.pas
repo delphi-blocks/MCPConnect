@@ -27,7 +27,9 @@ uses
   MCPConnect.Security.Jwks,
   MCPConnect.Security.Token,
   MCPConnect.Logging.Memory,
-  Logify;
+  Logify,
+
+  WalKey.Core;
 
 type
   /// <summary>
@@ -57,7 +59,11 @@ type
   protected
     function FetchDocument(const AUrl: string): string; override;
   public
-    constructor Create; reintroduce;
+    /// <param name="AStore">
+    ///   The store to share the caches through, as TOAuthConfig.ConnectStore
+    ///   hands one over; nil keeps them in the instance.
+    /// </param>
+    constructor Create(const AStore: IKeyValue = nil); reintroduce;
     destructor Destroy; override;
 
     procedure SetDocument(const AUrl, AContent: string);
@@ -536,6 +542,69 @@ type
     procedure TestGetServerMetadata_RaisesWhenNothingWasEverFetched;
     [Test]
     procedure TestInvalidate_ForcesTheNextFetch;
+    [Test]
+    procedure TestNormalizeIssuer_FoldsTheAuthorityButNotThePath;
+  end;
+
+  /// <summary>
+  ///   TOAuthMetadataProvider built over a store (storage plan, D4): what one
+  ///   provider fetched, another over the same store reuses, and the in-process
+  ///   copy still covers an unreachable identity provider.
+  /// </summary>
+  /// <remarks>
+  ///   Every provider here is a TFakeMetadataProvider over one TKVMemoryStore with
+  ///   an injected clock, so "another process" is a second instance and "the store
+  ///   expired it" is the clock moving: no network, no files.
+  /// </remarks>
+  [TestFixture]
+  TOAuthMetadataProviderStoreTest = class(TObject)
+  private const
+    Issuer = 'https://idp.example.com';
+    DiscoveryUrl = Issuer + '/.well-known/oauth-authorization-server';
+    JwksUrl = Issuer + '/keys';
+  private
+    FNow: TDateTime;
+    FStore: IKeyValue;
+    FFirst: TFakeMetadataProvider;
+    FFirstRef: IOAuthMetadataProvider;
+    FSecond: TFakeMetadataProvider;
+    FSecondRef: IOAuthMetadataProvider;
+
+    /// <summary>
+    ///   A provider over FStore serving the issuer's documents, with the key ids
+    ///   given published.
+    /// </summary>
+    function NewProvider(out ARef: IOAuthMetadataProvider;
+      const AKeyIds: array of string): TFakeMetadataProvider;
+    procedure PublishKeys(AProvider: TFakeMetadataProvider; const AKeyIds: array of string);
+  public
+    [Setup]
+    procedure Setup;
+    [TearDown]
+    procedure TearDown;
+
+    [Test]
+    procedure TestASecondProviderOverTheSameStoreDoesNotRefetchTheKeys;
+    [Test]
+    procedure TestASecondProviderOverTheSameStoreDoesNotRefetchTheMetadata;
+    [Test]
+    procedure TestTheKeysReadBackAsPublished;
+    [Test]
+    procedure TestARotationOneProviderFetchedReachesTheOtherWithoutAFetch;
+    [Test]
+    procedure TestTheStoreExpiringAnEntryMeansARefetch;
+    [Test]
+    procedure TestTheLocalCopyIsServedWhenTheStoreExpiredAndTheIdentityProviderIsDown;
+    [Test]
+    procedure TestAStoredDocumentDeclaringAnotherIssuerIsNotUsed;
+    [Test]
+    procedure TestAValueOfAnotherFormatIsAMiss;
+    [Test]
+    procedure TestInvalidateDropsTheSharedCopy;
+    [Test]
+    procedure TestAZeroTTLBypassesTheStore;
+    [Test]
+    procedure TestAStoreRefusingTheWriteDoesNotFailTheLookup;
   end;
 
 /// <summary>
@@ -551,7 +620,11 @@ implementation
 uses
   System.NetEncoding, System.DateUtils,
 
-  Neon.Core.Utils;
+  Neon.Core.Utils,
+
+  WalKey.Stores.Memory,
+
+  MCPConnect.Storage;
 
 function RunValidator(AClass: TClass; AContext: TJRPCContext; const AToken: string;
   AAccessToken: TMCPAccessToken): TTokenValidationResult;
@@ -620,9 +693,9 @@ end;
 
 { TFakeMetadataProvider }
 
-constructor TFakeMetadataProvider.Create;
+constructor TFakeMetadataProvider.Create(const AStore: IKeyValue);
 begin
-  inherited Create;
+  inherited Create(AStore);
   FDocuments := TDictionary<string, string>.Create;
   FFetchedUrls := TStringList.Create;
   FFetchCount := 0;
@@ -2589,6 +2662,255 @@ begin
   Assert.AreEqual(2, FFake.FetchCount);
 end;
 
+procedure TOAuthMetadataProviderTest.TestNormalizeIssuer_FoldsTheAuthorityButNotThePath;
+begin
+  // Public since the storage retrofit, so that whatever keys something by issuer
+  // uses the one rule
+  Assert.AreEqual('https://idp.example.com/Tenant/V2',
+    TOAuthMetadataProvider.NormalizeIssuer('  HTTPS://IDP.Example.COM/Tenant/V2/ '));
+  Assert.AreNotEqual(TOAuthMetadataProvider.NormalizeIssuer('https://idp.example.com/tenant'),
+    TOAuthMetadataProvider.NormalizeIssuer('https://idp.example.com/Tenant'), False,
+    'two paths differing in case are two issuers');
+end;
+
+{ TOAuthMetadataProviderStoreTest }
+
+procedure TOAuthMetadataProviderStoreTest.Setup;
+begin
+  FNow := EncodeDateTime(2026, 12, 4, 12, 0, 0, 0);
+  FStore := TKVMemoryStore.Create(
+    function: TDateTime
+    begin
+      Result := FNow;
+    end);
+
+  FFirst := NewProvider(FFirstRef, ['key-1']);
+  FSecond := NewProvider(FSecondRef, ['key-1']);
+end;
+
+procedure TOAuthMetadataProviderStoreTest.TearDown;
+begin
+  FFirstRef := nil;
+  FSecondRef := nil;
+  FFirst := nil;
+  FSecond := nil;
+  FStore := nil;
+end;
+
+function TOAuthMetadataProviderStoreTest.NewProvider(out ARef: IOAuthMetadataProvider;
+  const AKeyIds: array of string): TFakeMetadataProvider;
+begin
+  Result := TFakeMetadataProvider.Create(FStore);
+  ARef := Result;
+
+  Result.SetDocument(DiscoveryUrl,
+    Format('{"issuer":"%s","jwks_uri":"%s","token_endpoint":"%s/token"}', [Issuer, JwksUrl, Issuer]));
+  PublishKeys(Result, AKeyIds);
+end;
+
+procedure TOAuthMetadataProviderStoreTest.PublishKeys(AProvider: TFakeMetadataProvider;
+  const AKeyIds: array of string);
+var
+  LKeys: TArray<string>;
+  LKeyId: string;
+begin
+  LKeys := [];
+  for LKeyId in AKeyIds do
+    LKeys := LKeys + [Format('{"kid":"%s","kty":"RSA","use":"sig","n":"modulus-%s","e":"AQAB",' +
+      '"x5t":"thumb-%s"}', [LKeyId, LKeyId, LKeyId])];
+
+  AProvider.SetDocument(JwksUrl, Format('{"keys":[%s]}', [string.Join(',', LKeys)]));
+end;
+
+procedure TOAuthMetadataProviderStoreTest.TestASecondProviderOverTheSameStoreDoesNotRefetchTheKeys;
+var
+  LKeys: TArray<TOAuthJsonWebKey>;
+begin
+  FFirstRef.GetKeys(Issuer);
+  Assert.AreEqual(2, FFirst.FetchCount, 'the first provider fetches the metadata and the keys');
+
+  LKeys := FSecondRef.GetKeys(Issuer);
+
+  Assert.AreEqual(0, FSecond.FetchCount, 'the second provider reads both from the store');
+  Assert.AreEqual(1, Length(LKeys));
+  Assert.AreEqual('key-1', LKeys[0].Kid);
+end;
+
+procedure TOAuthMetadataProviderStoreTest.TestASecondProviderOverTheSameStoreDoesNotRefetchTheMetadata;
+var
+  LMetadata: TOAuthServerMetadata;
+begin
+  FFirstRef.GetServerMetadata(Issuer);
+
+  LMetadata := FSecondRef.GetServerMetadata(Issuer);
+
+  Assert.AreEqual(0, FSecond.FetchCount);
+  Assert.AreEqual(Issuer, LMetadata.Issuer);
+  Assert.AreEqual(JwksUrl, LMetadata.JwksUri);
+  Assert.AreEqual(Issuer + '/token', LMetadata.TokenEndpoint);
+  Assert.Contains(LMetadata.Raw, '"token_endpoint"', False);
+end;
+
+procedure TOAuthMetadataProviderStoreTest.TestTheKeysReadBackAsPublished;
+var
+  LKeys: TArray<TOAuthJsonWebKey>;
+begin
+  FFirstRef.GetKeys(Issuer);
+  LKeys := FSecondRef.GetKeys(Issuer);
+
+  // A member the record does not map has to survive the store, as it survives
+  // the in-process cache: a validator may read it from Raw
+  Assert.AreEqual('modulus-key-1', LKeys[0].N);
+  Assert.AreEqual('AQAB', LKeys[0].E);
+  Assert.Contains(LKeys[0].Raw, 'thumb-key-1', False);
+end;
+
+procedure TOAuthMetadataProviderStoreTest.TestARotationOneProviderFetchedReachesTheOtherWithoutAFetch;
+var
+  LKey: TOAuthJsonWebKey;
+begin
+  FFirst.KeysRefreshInterval := 0;
+  FSecond.KeysRefreshInterval := 0;
+  Assert.IsTrue(FFirstRef.TryGetKey(Issuer, 'key-1', LKey));
+  Assert.IsTrue(FSecondRef.TryGetKey(Issuer, 'key-1', LKey));
+
+  // The identity provider rotates; the second provider meets the new key first
+  PublishKeys(FFirst, ['key-2']);
+  PublishKeys(FSecond, ['key-2']);
+  FFirst.ResetFetchCount;
+  FSecond.ResetFetchCount;
+
+  Assert.IsTrue(FSecondRef.TryGetKey(Issuer, 'key-2', LKey), 'the unknown key id refreshes');
+  Assert.AreEqual(1, FSecond.FetchCount, 'only the key set is fetched');
+
+  Assert.IsTrue(FFirstRef.TryGetKey(Issuer, 'key-2', LKey),
+    'the first provider finds the rotated key in the store');
+  Assert.AreEqual('key-2', LKey.Kid);
+  Assert.AreEqual(0, FFirst.FetchCount);
+end;
+
+procedure TOAuthMetadataProviderStoreTest.TestTheStoreExpiringAnEntryMeansARefetch;
+begin
+  FFirstRef.GetKeys(Issuer);
+  FFirst.ResetFetchCount;
+
+  // Past the key set's TTL (an hour), within the metadata's (a day). The store's
+  // clock is what decides now, not the provider's tick
+  FNow := IncSecond(FNow, OAUTH_KEYS_TTL_DEFAULT + 1);
+  FFirstRef.GetKeys(Issuer);
+
+  Assert.AreEqual(1, FFirst.FetchCount, 'the key set again, and nothing else');
+  Assert.IsTrue(FFirst.WasFetched(JwksUrl));
+end;
+
+procedure TOAuthMetadataProviderStoreTest.TestTheLocalCopyIsServedWhenTheStoreExpiredAndTheIdentityProviderIsDown;
+var
+  LKeys: TArray<TOAuthJsonWebKey>;
+begin
+  // The second provider never fetched: it only read what the first one stored.
+  // That read is what it falls back on
+  FFirstRef.GetKeys(Issuer);
+  FSecondRef.GetKeys(Issuer);
+  Assert.AreEqual(0, FSecond.FetchCount);
+
+  FNow := IncSecond(FNow, OAUTH_KEYS_TTL_DEFAULT + 1);
+  FSecond.FailFrom := 1;
+
+  LKeys := FSecondRef.GetKeys(Issuer);
+
+  Assert.AreEqual(1, Length(LKeys), 'stale-if-error survives the move to the store');
+  Assert.AreEqual('key-1', LKeys[0].Kid);
+  Assert.AreEqual(1, FSecond.FetchCount, 'the refresh was attempted');
+end;
+
+procedure TOAuthMetadataProviderStoreTest.TestAStoredDocumentDeclaringAnotherIssuerIsNotUsed;
+var
+  LMetadata: TOAuthServerMetadata;
+begin
+  // Something else over a shared store wrote a document for this issuer that
+  // names another one: the issuer check runs on the way out of the store too
+  FStore.Put(TOAuthMetadataProvider.StoreKeyFor(Issuer),
+    '{"v":1,"discoveryUrl":"","document":{"issuer":"https://evil.example.com",' +
+    '"jwks_uri":"https://evil.example.com/keys"}}',
+    MCP_COLLECTION_OAUTH_METADATA, 600);
+
+  LMetadata := FFirstRef.GetServerMetadata(Issuer);
+
+  Assert.AreEqual(1, FFirst.FetchCount, 'the stored document is ignored and refetched');
+  Assert.AreEqual(JwksUrl, LMetadata.JwksUri);
+end;
+
+procedure TOAuthMetadataProviderStoreTest.TestAValueOfAnotherFormatIsAMiss;
+var
+  LKeys: TArray<TOAuthJsonWebKey>;
+begin
+  FFirstRef.GetServerMetadata(Issuer);
+  FStore.Put(TOAuthMetadataProvider.StoreKeyFor(Issuer), '{"v":99,"keys":[]}',
+    MCP_COLLECTION_OAUTH_KEYS, 600);
+  FFirst.ResetFetchCount;
+
+  LKeys := FFirstRef.GetKeys(Issuer);
+
+  Assert.AreEqual(1, FFirst.FetchCount, 'refetched, not read as an empty key set');
+  Assert.AreEqual(1, Length(LKeys));
+end;
+
+procedure TOAuthMetadataProviderStoreTest.TestInvalidateDropsTheSharedCopy;
+begin
+  FFirstRef.GetServerMetadata(Issuer);
+  FFirstRef.Invalidate(Issuer);
+
+  FSecondRef.GetServerMetadata(Issuer);
+
+  Assert.AreEqual(1, FSecond.FetchCount,
+    'an invalidated document must not be read back from the store by anyone');
+end;
+
+procedure TOAuthMetadataProviderStoreTest.TestAZeroTTLBypassesTheStore;
+var
+  LValue: string;
+begin
+  // A store reads a TTL of 0 as "keep forever", the opposite of what it means here
+  FFirst.MetadataTTL := 0;
+
+  FFirstRef.GetServerMetadata(Issuer);
+  FFirstRef.GetServerMetadata(Issuer);
+
+  Assert.AreEqual(2, FFirst.FetchCount);
+  Assert.IsFalse(FStore.TryGet(TOAuthMetadataProvider.StoreKeyFor(Issuer),
+    MCP_COLLECTION_OAUTH_METADATA, LValue), 'nothing was written');
+end;
+
+procedure TOAuthMetadataProviderStoreTest.TestAStoreRefusingTheWriteDoesNotFailTheLookup;
+var
+  LFull: TKVMemoryStore;
+  LFullRef: IKeyValue;
+  LProvider: TFakeMetadataProvider;
+  LProviderRef: IOAuthMetadataProvider;
+  LKeys: TArray<TOAuthJsonWebKey>;
+begin
+  // Full of entries it may not evict: every new key is refused with EKVStoreError
+  LFull := TKVMemoryStore.Create;
+  LFullRef := LFull;
+  LFull.MaxEntries := 1;
+  LFullRef.Put('pinned', 'no TTL');
+
+  LProvider := TFakeMetadataProvider.Create(LFullRef);
+  LProviderRef := LProvider;
+  LProvider.SetDocument(DiscoveryUrl, Format('{"issuer":"%s","jwks_uri":"%s"}', [Issuer, JwksUrl]));
+  PublishKeys(LProvider, ['key-1']);
+
+  LKeys := LProviderRef.GetKeys(Issuer);
+  Assert.AreEqual(1, Length(LKeys));
+  Assert.AreEqual(2, LProvider.FetchCount);
+
+  // And it still caches, in process: a store that takes nothing must not turn
+  // every lookup into a request to the identity provider
+  LProviderRef.GetKeys(Issuer);
+  LProviderRef.GetServerMetadata(Issuer);
+  Assert.AreEqual(2, LProvider.FetchCount);
+end;
+
 initialization
   TDUnitX.RegisterTestFixture(TTokenValidationResultTest);
   TDUnitX.RegisterTestFixture(TTokenEncodingTest);
@@ -2599,5 +2921,6 @@ initialization
   TDUnitX.RegisterTestFixture(TOAuthConfigValidationTest);
   TDUnitX.RegisterTestFixture(TOAuthValidatorWarningTest);
   TDUnitX.RegisterTestFixture(TOAuthMetadataProviderTest);
+  TDUnitX.RegisterTestFixture(TOAuthMetadataProviderStoreTest);
 
 end.

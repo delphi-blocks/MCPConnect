@@ -186,6 +186,11 @@ refresh and stale-if-error), the issuer/audience/scope/clock-skew options, and t
 plumbing. See [`token-validation.md`](token-validation.md) for the full design and for how to write
 a validator.
 
+Both caches are in process by default. With storage configured (`IStorageConfig`, see
+[`storage.md`](storage.md#oauth-caches)), the default provider keeps them in the store instead, so
+every server instance over the same store reuses one fetch; stale-if-error and the issuer check are
+unchanged. A provider installed with `SetMetadataProvider` is left alone.
+
 A validator declares whether it proves anything through `TTokenValidatorBase.VerifiesSignature`,
 which is `False` unless overridden — so anything built on `TClaimsTokenValidator` that does not
 override `CheckSignature` earns the same warning. Override the two together. A class that
@@ -330,6 +335,11 @@ local proxy URL.
   a status code, a document that is not JSON, or the issuer it declared.
 - On WebBroker, the `.well-known` paths need a route of their own — see
   [Section 3.4](#34-webbroker-routing).
+- The upstream document is cached for 300 seconds, the same `max-age` the response carries. The
+  cache belongs to the server's `TOAuthConfig` (`ProxyCache`), not to the process: two servers in
+  one process keep a copy each, unless they share a store (`IStorageConfig`), where they share it
+  too. `TOAuthConfig.ClearProxyCache` drops it (it replaces the former class procedure
+  `TOAuthMiddleware.ClearProxyCache`, which flushed every server in the process).
 
 ## 5. Debugging with MCPJam, Entra ID, and a Cloudflare Tunnel
 

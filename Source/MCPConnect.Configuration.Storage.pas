@@ -24,8 +24,9 @@
 ///   ApplyConfig builds the store once, hands it (as TMCPStorage) and the
 ///   cache (TMCPResponseCaching) to the middleware list, which owns both and
 ///   publishes them into every request context, registers the caching
-///   middleware when caching is on, and connects the cache to
-///   IMCPConfig.Subscriptions so that announcing a change invalidates it.
+///   middleware when caching is on, connects the cache to
+///   IMCPConfig.Subscriptions so that announcing a change invalidates it, and
+///   moves the OAuth caches (IOAuthConfig) onto the store.
 /// </summary>
 unit MCPConnect.Configuration.Storage;
 
@@ -244,6 +245,13 @@ type
     procedure ConnectSubscriptions;
     procedure WarnCustomAuthorizer;
 
+    /// <summary>
+    ///   Hands the store to an OAuth configuration that already exists: the
+    ///   half of the wiring for OAuth configured first. TOAuthConfig.ApplyConfig
+    ///   does the other half, so the order of the two does not matter.
+    /// </summary>
+    procedure ConnectOAuth;
+
     function BackendName: string;
   public
     constructor Create(AApp: IJRPCApplication); override;
@@ -295,7 +303,9 @@ uses
 
   MCPConnect.JRPC.Middleware,
   MCPConnect.MCP.Authorization,
-  MCPConnect.Configuration.MCP;
+  MCPConnect.Configuration.MCP,
+  // Reaches back to this unit for the other half of the OAuth wiring
+  MCPConnect.Configuration.Auth;
 
 /// <summary>
 ///   A filter that caches the targets named, every target when there is none.
@@ -565,7 +575,8 @@ begin
     WarnCustomAuthorizer;
   end;
 
-  // 7. The OAuth caches move onto the store in PR 4 of the storage plan
+  // 7. The OAuth caches move onto the store
+  ConnectOAuth;
 
   // 8.
   FBuilt := True;
@@ -591,6 +602,19 @@ begin
     begin
       LSubscriptions.CacheInvalidation := nil;
     end;
+end;
+
+procedure TStorageConfig.ConnectOAuth;
+var
+  LConfig: TJRPCConfiguration;
+begin
+  // GetConfigurations, not Configure<IOAuthConfig>: asking creates the
+  // configuration, and a server not using OAuth must not grow one. Any OAuth
+  // configuration that exists is connected, applied yet or not: connecting is
+  // idempotent, and one never applied would otherwise be missed altogether
+  for LConfig in Application.GetConfigurations do
+    if LConfig is TOAuthConfig then
+      TOAuthConfig(LConfig).ConnectStore(FStorage.Store);
 end;
 
 procedure TStorageConfig.WarnCustomAuthorizer;

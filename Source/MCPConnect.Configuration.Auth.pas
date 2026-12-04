@@ -20,6 +20,8 @@ uses
 
   JRPC.Core,
 
+  WalKey.Core,
+
   MCPConnect.Configuration.Core,
   MCPConnect.MCP.Types.Base,
   MCPConnect.Security.Jwks;
@@ -316,7 +318,14 @@ type
     ///   A default one is always in place, so this is only needed to plug in another
     ///   HTTP stack, a cache shared between servers, or a test double.
     /// </summary>
-    /// <remarks>A nil provider is ignored: validators must always find one.</remarks>
+    /// <remarks>
+    ///   A nil provider is ignored: validators must always find one.
+    ///
+    ///   A provider installed here is kept when storage is configured
+    ///   (IStorageConfig): only the default one is replaced by one sharing its
+    ///   caches through the store. A provider of your own that should use the
+    ///   store is built with it, e.g. TOAuthMetadataProvider.Create(Storage.Store).
+    /// </remarks>
     function SetMetadataProvider(const AProvider: IOAuthMetadataProvider): IOAuthConfig;
 
     /// <summary>
@@ -415,7 +424,29 @@ type
     FKeyCacheTTL: Integer;
     FKeyCacheTTLConfigured: Boolean;
     FMetadataProvider: IOAuthMetadataProvider;
+
+    /// <summary>
+    ///   SetMetadataProvider installed FMetadataProvider: storage never replaces it.
+    /// </summary>
+    FMetadataProviderExplicit: Boolean;
+
+    /// <summary>
+    ///   Owned. Built in the constructor, like the provider, so that a request
+    ///   reaching the middleware before ApplyConfig still finds one.
+    /// </summary>
+    FProxyCache: TOAuthMetadataProxyCache;
+
+    /// <summary>
+    ///   The store ConnectStore was given; nil until storage is connected.
+    /// </summary>
+    FStore: IKeyValue;
     procedure ApplyKeyCacheTTL;
+
+    /// <summary>
+    ///   Connects the store of an IStorageConfig that has already been applied:
+    ///   the half of the wiring for storage applied first.
+    /// </summary>
+    procedure PullStore;
     function GetResourceMetadata: string;
     function GetResourcePath: string;
     function GetMetadataProxyUrl: string;
@@ -441,6 +472,30 @@ type
     function SetKeyCacheTTL(ASeconds: Integer): IOAuthConfig;
 
     function ApplyConfig: IJRPCApplication; override;
+
+    /// <summary>
+    ///   Moves the OAuth caches onto a store: the metadata proxy's documents, and
+    ///   the metadata and keys of the default metadata provider, which is replaced
+    ///   by one built over AStore with the same settings. A provider installed
+    ///   with SetMetadataProvider is kept.
+    /// </summary>
+    /// <param name="AStore">
+    ///   The namespaced store (TMCPStorage.Store). nil, or the store already
+    ///   connected, changes nothing.
+    /// </param>
+    /// <remarks>
+    ///   Called by the wiring, from whichever of IStorageConfig and IOAuthConfig is
+    ///   applied second, so the two work in either order. At startup only: it
+    ///   replaces objects that requests in flight may be using.
+    /// </remarks>
+    procedure ConnectStore(const AStore: IKeyValue);
+
+    /// <summary>
+    ///   Drops every cached upstream metadata document, so the next request for one
+    ///   fetches it again. For a host that reconfigures its authorization servers
+    ///   while running, and for tests. With a store, the shared entry goes too.
+    /// </summary>
+    procedure ClearProxyCache;
 
     /// <summary>
     ///   True when AUrl asks for this server's protected resource metadata.
@@ -602,7 +657,19 @@ type
     /// </summary>
     property MetadataProvider: IOAuthMetadataProvider read GetMetadataProvider;
 
+    /// <summary>
+    ///   The upstream metadata documents the metadata proxy republishes, owned by
+    ///   this configuration: one cache per server.
+    /// </summary>
+    property ProxyCache: TOAuthMetadataProxyCache read FProxyCache;
+
+    /// <summary>
+    ///   The store the OAuth caches use; nil while they are in process.
+    /// </summary>
+    property Store: IKeyValue read FStore;
+
     constructor Create(AApp: IJRPCApplication); override;
+    destructor Destroy; override;
   end;
 
 
@@ -669,7 +736,11 @@ uses
   // Same reasoning: these reach the transport, which reaches this unit, so the
   // dependency on them stays down here.
   MCPConnect.MCP.Middleware.Default,
-  MCPConnect.MCP.Middleware.OAuth;
+  MCPConnect.MCP.Middleware.OAuth,
+  // For the half of the storage wiring this side does (PullStore);
+  // MCPConnect.Configuration.Storage reaches back here for the other half
+  MCPConnect.Configuration.Storage,
+  MCPConnect.Storage;
 
 { TAuthTokenConfig }
 
@@ -892,6 +963,71 @@ begin
 
   // Built here, and not on first use (simple and thread-safe)
   FMetadataProvider := TOAuthMetadataProvider.Create;
+  FMetadataProviderExplicit := False;
+  FProxyCache := TOAuthMetadataProxyCache.Create;
+end;
+
+destructor TOAuthConfig.Destroy;
+begin
+  FProxyCache.Free;
+  inherited;
+end;
+
+procedure TOAuthConfig.ConnectStore(const AStore: IKeyValue);
+var
+  LOld: TOAuthMetadataProxyCache;
+  LOldSettings: IOAuthCacheableMetadataProvider;
+  LProvider: IOAuthCacheableMetadataProvider;
+begin
+  if not Assigned(AStore) or (FStore = AStore) then
+    Exit;
+
+  FStore := AStore;
+
+  LOld := FProxyCache;
+  FProxyCache := TOAuthMetadataProxyCache.Create(AStore, LOld.TTLSeconds);
+  LOld.Free;
+
+  // An application that installed its own provider keeps it, store or not: it
+  // chose where its caches live
+  if FMetadataProviderExplicit then
+  begin
+    Logger.LogDebug('OAuth: the metadata provider installed with SetMetadataProvider is kept; ' +
+      'its caches do not move to the store');
+    Exit;
+  end;
+
+  // Same settings as the provider it replaces: they may have been tuned through
+  // MetadataProvider before storage arrived
+  LProvider := TOAuthMetadataProvider.Create(AStore);
+  if Supports(FMetadataProvider, IOAuthCacheableMetadataProvider, LOldSettings) then
+  begin
+    LProvider.MetadataTTL := LOldSettings.MetadataTTL;
+    LProvider.KeysTTL := LOldSettings.KeysTTL;
+    LProvider.KeysRefreshInterval := LOldSettings.KeysRefreshInterval;
+    LProvider.RequestTimeout := LOldSettings.RequestTimeout;
+  end;
+
+  FMetadataProvider := LProvider;
+  ApplyKeyCacheTTL;
+end;
+
+procedure TOAuthConfig.PullStore;
+var
+  LConfig: TJRPCConfiguration;
+begin
+  // GetConfigurations, not Configure<IStorageConfig>: asking for a configuration
+  // creates it, and one nobody configured must not appear because OAuth looked.
+  // Storage is assigned only once the storage configuration built it, which is
+  // a firmer "applied" than IsApplied, set before ApplyConfig even runs.
+  for LConfig in Application.GetConfigurations do
+    if (LConfig is TStorageConfig) and (TStorageConfig(LConfig).Storage <> nil) then
+      ConnectStore(TStorageConfig(LConfig).Storage.Store);
+end;
+
+procedure TOAuthConfig.ClearProxyCache;
+begin
+  FProxyCache.Clear;
 end;
 
 function TOAuthConfig.ApplyConfig: IJRPCApplication;
@@ -912,6 +1048,10 @@ var
   LUrl, LReason: string;
 begin
   Result := inherited ApplyConfig;
+
+  // Before anything that can refuse the configuration: whether the caches go to
+  // the store does not depend on it, and the storage side has already looked
+  PullStore;
 
   if Length(AuthorizationServers) = 0 then
   begin
@@ -1055,6 +1195,7 @@ begin
   if Assigned(AProvider) then
   begin
     FMetadataProvider := AProvider;
+    FMetadataProviderExplicit := True;
     ApplyKeyCacheTTL;
   end;
 

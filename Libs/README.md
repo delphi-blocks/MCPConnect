@@ -7,6 +7,9 @@
 4. [JOSE Library](https://github.com/paolo-rossi/delphi-jose-jwt) — in `JWT`, required
    by `MCPConnect.Security.Token.JOSE`. Remove the `DELPHI_JOSE_JWT` define from
    `Source/MCPConnect.inc` to build without it.
+5. [WalKey Library](https://github.com/delphi-blocks/WalKey) — in `WalKey`, the key-value
+   stores behind `MCPConnect.Storage`. Build its packages first with
+   `WalKey\BuildPackages.bat`: `MCPConnect.dpk` requires `WalKey` and `WalKeyNeon`.
 
 # Install
 
@@ -18,4 +21,5 @@ git clone https://github.com/delphi-blocks/Delphi-JRPC JRPC
 git clone https://github.com/paolo-rossi/delphi-neon Neon
 git clone https://github.com/delphi-blocks/Logify Logify
 git clone https://github.com/paolo-rossi/delphi-jose-jwt JWT
+git clone https://github.com/delphi-blocks/WalKey WalKey
 ```

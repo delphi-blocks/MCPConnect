@@ -52,7 +52,9 @@ requires
   IndyCore,
   Neon,
   Logify,
-  JOSE;
+  JOSE,
+  WalKey,
+  WalKeyNeon;
 
 contains
   JRPC.Classes in '..\..\Libs\JRPC\Source\JRPC.Classes.pas',
@@ -98,6 +100,7 @@ contains
   MCPConnect.Security.Jwks in '..\..\Source\MCPConnect.Security.Jwks.pas',
   MCPConnect.Security.Token in '..\..\Source\MCPConnect.Security.Token.pas',
   MCPConnect.Security.Token.JOSE in '..\..\Source\MCPConnect.Security.Token.JOSE.pas',
+  MCPConnect.Storage in '..\..\Source\MCPConnect.Storage.pas',
   MCPConnect.Transport.AcceptParser in '..\..\Source\MCPConnect.Transport.AcceptParser.pas',
   MCPConnect.Transport.MediaType in '..\..\Source\MCPConnect.Transport.MediaType.pas',
   MCPConnect.Transport.Base in '..\..\Source\MCPConnect.Transport.Base.pas',

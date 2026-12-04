@@ -48,7 +48,7 @@
     </PropertyGroup>
     <PropertyGroup Condition="'$(Base)'!=''">
         <RuntimeOnlyPackage>true</RuntimeOnlyPackage>
-        <DCC_UnitSearchPath>..\..\Source;..\..\Libs\JRPC\Source;..\..\Libs\Neon\Source;..\..\Libs\Logify\Source;..\..\Libs\JWT\Source\JOSE;..\..\Libs\JWT\Source\Common;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
+        <DCC_UnitSearchPath>..\..\Source;..\..\Libs\JRPC\Source;..\..\Libs\Neon\Source;..\..\Libs\Logify\Source;..\..\Libs\JWT\Source\JOSE;..\..\Libs\JWT\Source\Common;..\..\Libs\WalKey\Source;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <SanitizedProjectName>MCPConnect</SanitizedProjectName>
         <VerInfo_Locale>1040</VerInfo_Locale>
         <DCC_Description>MCP Library for Delphi</DCC_Description>
@@ -114,6 +114,8 @@
         <DCCReference Include="Neon.dcp"/>
         <DCCReference Include="Logify.dcp"/>
         <DCCReference Include="JOSE.dcp"/>
+        <DCCReference Include="WalKey.dcp"/>
+        <DCCReference Include="WalKeyNeon.dcp"/>
         <DCCReference Include="..\..\Libs\JRPC\Source\JRPC.Classes.pas"/>
         <DCCReference Include="..\..\Libs\JRPC\Source\JRPC.Core.pas"/>
         <DCCReference Include="..\..\Libs\JRPC\Source\JRPC.Invoker.pas"/>
@@ -156,6 +158,7 @@
         <DCCReference Include="..\..\Source\MCPConnect.Security.Jwks.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Security.Token.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Security.Token.JOSE.pas"/>
+        <DCCReference Include="..\..\Source\MCPConnect.Storage.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Transport.AcceptParser.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Transport.MediaType.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Transport.Base.pas"/>

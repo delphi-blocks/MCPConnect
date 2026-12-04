@@ -71,6 +71,7 @@ uses
   MCPConnect.Metrics in '..\..\Source\MCPConnect.Metrics.pas',
   MCPConnect.Metrics.Exporters in '..\..\Source\MCPConnect.Metrics.Exporters.pas',
   MCPConnect.Metrics.Exporters.Files in '..\..\Source\MCPConnect.Metrics.Exporters.Files.pas',
+  MCPConnect.Storage in '..\..\Source\MCPConnect.Storage.pas',
   MCPConnect.Tests.JRPC.Core in 'MCPConnect.Tests.JRPC.Core.pas',
   MCPConnect.Tests.JRPC.Middleware in 'MCPConnect.Tests.JRPC.Middleware.pas',
   MCPConnect.Tests.MCP.Middleware in 'MCPConnect.Tests.MCP.Middleware.pas',
@@ -122,6 +123,7 @@ uses
   MCPConnect.Tests.Metrics in 'MCPConnect.Tests.Metrics.pas',
   MCPConnect.Tests.Metrics.Otlp in 'MCPConnect.Tests.Metrics.Otlp.pas',
   MCPConnect.Tests.MCP.ToolCall in 'MCPConnect.Tests.MCP.ToolCall.pas',
+  MCPConnect.Tests.Storage in 'MCPConnect.Tests.Storage.pas',
   MCPConnect.Tests.Client in 'MCPConnect.Tests.Client.pas';
 
 var

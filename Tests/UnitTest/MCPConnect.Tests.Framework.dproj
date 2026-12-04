@@ -63,7 +63,7 @@
         <DCC_Namespace>System;Xml;Data;Datasnap;Web;Soap;Vcl;Vcl.Imaging;Vcl.Touch;Vcl.Samples;Vcl.Shell;$(DCC_Namespace)</DCC_Namespace>
         <Icon_MainIcon>$(BDS)\bin\delphi_PROJECTICON.ico</Icon_MainIcon>
         <UsingDelphiRTL>true</UsingDelphiRTL>
-        <DCC_UnitSearchPath>..\..\Source;..\..\Libs\JRPC\Source;..\..\Libs\Neon\Source;..\..\Libs\Logify\Source;..\..\Libs\JWT\Source\JOSE;..\..\Libs\JWT\Source\Common;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
+        <DCC_UnitSearchPath>..\..\Source;..\..\Libs\JRPC\Source;..\..\Libs\Neon\Source;..\..\Libs\Logify\Source;..\..\Libs\JWT\Source\JOSE;..\..\Libs\JWT\Source\Common;..\..\Libs\WalKey\Source;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <SanitizedProjectName>MCPConnect_Tests_Framework</SanitizedProjectName>
         <VerInfo_Keys>CompanyName=;FileDescription=;FileVersion=1.0.0.0;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProductName=;ProductVersion=1.0.0.0;Comments=</VerInfo_Keys>
         <DCC_DcuOutput>.\$(Platform)\$(Config)</DCC_DcuOutput>
@@ -174,6 +174,7 @@
         <DCCReference Include="..\..\Source\MCPConnect.Metrics.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Metrics.Exporters.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Metrics.Exporters.Files.pas"/>
+        <DCCReference Include="..\..\Source\MCPConnect.Storage.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Metrics.Exporters.Otlp.pas"/>
         <DCCReference Include="MCPConnect.Tests.JRPC.Core.pas"/>
         <DCCReference Include="MCPConnect.Tests.JRPC.Middleware.pas"/>
@@ -225,6 +226,7 @@
         <DCCReference Include="MCPConnect.Tests.Metrics.pas"/>
         <DCCReference Include="MCPConnect.Tests.Metrics.Otlp.pas"/>
         <DCCReference Include="MCPConnect.Tests.MCP.ToolCall.pas"/>
+        <DCCReference Include="MCPConnect.Tests.Storage.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>

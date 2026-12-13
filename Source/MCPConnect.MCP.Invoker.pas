@@ -956,9 +956,13 @@ begin
   Logger.LogDebug('[PERF] Completion [%s/%s] Method.Invoke (business logic): %d ms',
     [FProvider.RefTarget, FProvider.Argument, LStopwatch.ElapsedMilliseconds]);
 
-  // A provider that builds the whole result itself keeps control of total/hasMore
-  if LMethodResult.IsType<TCompleteResult> then
-    Exit(LMethodResult.AsObject as TCompleteResult);
+  // A provider that builds the whole result itself keeps control of total/hasMore.
+  // Tested on the object, not with IsType: an empty TArray<string> is an empty
+  // TValue, which IsType<T> accepts for any T, so the empty list a provider
+  // returns when nothing matches would pass for a nil TCompleteResult and the
+  // reply would be a null result instead of a completion with no values
+  if LMethodResult.IsObject and (LMethodResult.AsObject is TCompleteResult) then
+    Exit(TCompleteResult(LMethodResult.AsObject));
 
   FGC.Add(LMethodResult);
   Result := TCompleteResult.Create;

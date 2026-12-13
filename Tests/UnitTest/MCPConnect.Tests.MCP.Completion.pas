@@ -150,6 +150,8 @@ type
     [Test]
     procedure TestComplete_KnownRefWithoutProvider_ReturnsEmpty;
     [Test]
+    procedure TestComplete_NoMatch_ReturnsEmptyValues;
+    [Test]
     procedure TestComplete_CapsAtHundredValues;
   end;
 
@@ -646,6 +648,30 @@ begin
   LValues := Complete(MCP_REF_PROMPT, 'demo_code_review', 'unprovided', 'x');
 
   Assert.AreEqual(0, Length(LValues));
+end;
+
+procedure TMCPCompletionApiTest.TestComplete_NoMatch_ReturnsEmptyValues;
+var
+  LParams: TCompleteRequestParams;
+  LResult: TCompleteResult;
+begin
+  // The provider filters every candidate out and returns an empty TArray<string>.
+  // An empty dynamic array is an empty TValue, which IsType<T> accepts for any T:
+  // it must still become a result with no values, never a nil (null) result
+  LParams := BuildParams(MCP_REF_PROMPT, 'demo_code_review', 'language', 'zz');
+  try
+    LResult := FApi.Complete(LParams);
+    try
+      Assert.IsNotNull(LResult, 'an empty suggestion list must still answer a result');
+      Assert.AreEqual(0, Length(LResult.Completion.Values));
+      Assert.AreEqual(0, LResult.Completion.Total.Value);
+      Assert.IsFalse(LResult.Completion.HasMore.Value);
+    finally
+      LResult.Free;
+    end;
+  finally
+    LParams.Free;
+  end;
 end;
 
 procedure TMCPCompletionApiTest.TestComplete_CapsAtHundredValues;

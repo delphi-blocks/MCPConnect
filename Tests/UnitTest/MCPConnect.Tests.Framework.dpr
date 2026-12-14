@@ -54,6 +54,7 @@ uses
   MCPConnect.Transport.AcceptParser in '..\..\Source\MCPConnect.Transport.AcceptParser.pas',
   MCPConnect.Transport.MediaType in '..\..\Source\MCPConnect.Transport.MediaType.pas',
   MCPConnect.Transport.Base in '..\..\Source\MCPConnect.Transport.Base.pas',
+  MCPConnect.WebMCP in '..\..\Source\MCPConnect.WebMCP.pas',
   MCPConnect.Tests.JRPC.Core in 'MCPConnect.Tests.JRPC.Core.pas',
   MCPConnect.Tests.MCP.Tools in 'MCPConnect.Tests.MCP.Tools.pas',
   MCPConnect.Tests.JRPC.Invoker in 'MCPConnect.Tests.JRPC.Invoker.pas',

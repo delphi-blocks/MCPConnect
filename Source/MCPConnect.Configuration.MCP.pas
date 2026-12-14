@@ -1136,7 +1136,7 @@ begin
   if not Assigned(LType) then
     raise EMCPException.Create(SToolMustBeFunction);
 
-  LJSONObj := TNeonSchemaGenerator.TypeToJSONSchema(LType, NeonConfig);
+  LJSONObj := TNeonSchemaGenerator.TypeToJSONSchema(LType, TNeonSchemaConfiguration.Wrap(NeonConfig));
 
   // outputSchema and structuredContent are (for now) limited to a JSON Object
   // See: https://github.com/modelcontextprotocol/php-sdk/issues/357
@@ -1165,7 +1165,7 @@ begin
     if not Assigned(par) then
       raise EJRPCException.CreateFmt(SParamHasNoConfigurationFmt, [LParam.Name]);
       
-    LJSONObj := TNeonSchemaGenerator.TypeToJSONSchema(LParam.ParamType, NeonConfig);
+    LJSONObj := TNeonSchemaGenerator.TypeToJSONSchema(LParam.ParamType, TNeonSchemaConfiguration.Wrap(NeonConfig));
 
     LJSONObj.AddPair('description', TJSONString.Create(par.Description));
     AProps.AddPair(par.Name, LJSONObj);

@@ -144,6 +144,7 @@
         <DCCReference Include="..\..\Source\MCPConnect.Transport.Indy.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Transport.Stdio.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Transport.WebBroker.pas"/>
+        <DCCReference Include="..\..\Source\MCPConnect.WebMCP.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

@@ -14,7 +14,7 @@ Third-party libraries are cloned into `Libs/` and are git-ignored (see `Libs/REA
 - `Libs/Logify`: logging.
 - `Libs/JWT`: delphi-jose-jwt. Only `MCPConnect.Security.Token.JOSE` needs it. Remove `{$DEFINE DELPHI_JOSE_JWT}` from `Source/MCPConnect.inc` to build without it.
 
-Projects add `..\..\Source;..\..\Libs\Neon\Source;..\..\Libs\Logify\Source;..\..\Libs\JWT\Source\JOSE;..\..\Libs\JWT\Source\Common` to their search path. `Libs/JRPC` and `Libs/WalKey` are separate libraries with their own CLAUDE.md files. MCPConnect does not use them.
+Projects add `..\..\Source;..\..\Libs\Neon\Source;..\..\Libs\Logify\Source;..\..\Libs\JWT\Source\JOSE;..\..\Libs\JWT\Source\Common` to their search path.
 
 ## Build and test
 

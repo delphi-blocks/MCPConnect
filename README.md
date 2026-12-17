@@ -73,7 +73,7 @@ MCPConnect handles the serialization, routing, and context management required f
 - 🔐 **OAuth 2.1** — Built-in support for OAuth 2.1 bearer-token authentication following the MCP Authorization specification, with pluggable token validators, JWKS key management, and a metadata proxy for providers that don't fully advertise PKCE support.
 - ⚡ **Low boilerplate** - mcp-connect generates all the MCP endpoints for you apart from your tools, prompts and resources.
 - 🗄️ **Storage and response caching** — one key-value store (in memory, on disk, or any [WalKey](https://github.com/delphi-blocks/WalKey) store such as NATS) shared by the library and your tools. A tool keeps Delphi records in it through a `[Context] TMCPStorage` field, and the server can answer `server/discover` and the tool, resource and prompt lists straight from it. See [Docs/storage.md](Docs/storage.md).
-- 🙋 **Ask the user mid-call** — a tool, resource or prompt can answer with a question instead of a result (MCP's multi round-trip requests). Declare a Delphi record, ask for it, and read the answer back into the same record when the client retries: the form the user sees is generated from its RTTI.
+- 🙋 **Ask the user mid-call** — a tool, resource or prompt can answer with a question instead of a result (MCP's multi round-trip requests). Declare a Delphi record, ask for it, and read the answer back into the same record when the client retries: the form the user sees is generated from its RTTI. See [Docs/response.md](Docs/response.md).
 
 -----
 
@@ -105,6 +105,41 @@ type
     procedure InternalStuff;
   end;
 ```
+
+A tool usually answers with a plain value, but sometimes it has to say something else: that the arguments were wrong, or that it needs the user to confirm first. Declare the return type as **`TMCPResponse<T>`** and the method keeps saying what it normally answers, while each path picks what to send:
+
+```delphi
+uses
+  MCPConnect.MCP.Types.Tools,  // TCallToolRequestParams
+  MCPConnect.MCP.Response;     // TMCPResponse, TMCPInput, TCallToolReply
+
+type
+  THelpDeskService = class
+  private
+    // The request's params, where the user's answers arrive on the retry
+    [Context] FParams: TCallToolRequestParams;
+  public
+    [McpTool('delete_doc', 'Delete a document', 'destructive')]
+    function DeleteDocument([McpParam('id', 'Document ID')] const AId: Integer): TMCPResponse<string>;
+  end;
+
+function THelpDeskService.DeleteDocument(const AId: Integer): TMCPResponse<string>;
+begin
+  if not DocumentExists(AId) then
+    // A tool error the model reads (isError: true), not a protocol error
+    Exit(TMCPResponse<string>.Ready(TCallToolReply.Fail('No such document')));
+
+  if not FParams.InputResponses.Confirmed('delete') then
+    // Ask the user, and come back when the client retries with the answer
+    Exit(TMCPResponse<string>.Needs(
+      TMCPInput.New.Confirm('delete', Format('Delete document #%d?', [AId]))));
+
+  RemoveDocument(AId);
+  Result := TMCPResponse<string>.Ok('Document deleted');  // the normal answer
+end;
+```
+
+The box never reaches the client: the server opens it as soon as the method returns. `TCallToolReply` also builds one-item answers (`Text`, `Image`, `Audio`, `Blob`, `Link`), and [Docs/response.md](Docs/response.md) covers the whole unit — forms generated from a Delphi record, reading the answers back, and carrying state between the two calls. A real destructive tool should also carry the document id in the `requestState` and check it on the retry, so that a "yes" given for one document cannot delete another: `Demo/MCPServer/MCPServer.Tools.Mrtr.pas` (`delete_task`) shows how.
 
 Give the server a store, and a cache on top of it, in one more configuration section:
 

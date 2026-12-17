@@ -13,8 +13,7 @@ uses
   MCPConnect.MCP.Types.Base,
   MCPConnect.MCP.Types.Tools,
   MCPConnect.MCP.Types.Notifications,
-  MCPConnect.MCP.Attributes,
-  MCPConnect.Storage;
+  MCPConnect.MCP.Attributes;
 
 type
   TTaskStatus = (Pending, Completed);
@@ -107,51 +106,6 @@ type
     function SlowCount(
       [McpParam('count_to', 'Where to stop counting, from 1 to 60')] ACountTo: Integer
     ): string;
-  end;
-
-  /// <summary>
-  ///   How the user plans the day, as set_preferences keeps it. Stored as
-  ///   JSON through Neon, camelCase like every other MCP payload.
-  /// </summary>
-  TTodoPreferences = record
-    DailyGoal: Integer;
-    Focus: string;
-    UpdatedAt: TDateTime;
-  end;
-
-  /// <summary>
-  ///   The typed-storage showcase: two tools over the store configured in
-  ///   MCPServer.Config (a FileTree folder next to the executable), so what
-  ///   set_preferences writes survives a restart of the server.
-  /// </summary>
-  /// <remarks>
-  ///   The preferences are the caller's own, keyed through TMCPIdentity:
-  ///   'default:todo.preferences' over STDIO, where the client launched the
-  ///   process for one user, and 'u_&lt;hash&gt;:todo.preferences' over HTTP
-  ///   for a caller a validator authenticated (the hash is the SHA-256 of
-  ///   issuer and subject, never the raw subject).
-  ///   An HTTP request without an identity (no authentication, or only the
-  ///   static shared token) gets a tool error: a key shared by every
-  ///   anonymous caller would let any of them change everybody's settings.
-  /// </remarks>
-  TTodoPreferenceTools = class
-  private const
-    PreferencesItem = 'todo.preferences';
-    SNoIdentity = 'Preferences are kept per user, and this request does not say ' +
-      'who the user is: use the STDIO server, or configure OAuth (or a token ' +
-      'validator that sets the subject) on the HTTP one';
-  private
-    [Context] FStorage: TMCPStorage;
-    [Context] FContext: TJRPCContext;
-  public
-    [McpTool('set_preferences', 'Remember how the user plans the day: how many tasks to complete and an optional focus area. Kept across server restarts')]
-    function SetPreferences(
-      [McpParam('daily_goal', 'How many tasks the user wants to complete each day, from 1 to 50')] ADailyGoal: Integer;
-      [McpParam('focus', 'Optional area to focus on, for instance "documentation"')] const AFocus: string = ''
-    ): TCallToolResult;
-
-    [McpTool('get_preferences', 'Read back what set_preferences remembered about how the user plans the day', 'readonly')]
-    function GetPreferences(): TCallToolResult;
   end;
 
 var
@@ -427,55 +381,6 @@ begin
   end;
 
   Result := Format('Counted to %d', [ACountTo]);
-end;
-
-{ TTodoPreferenceTools }
-
-function TTodoPreferenceTools.SetPreferences(ADailyGoal: Integer;
-  const AFocus: string): TCallToolResult;
-var
-  LKey, LText: string;
-  LPreferences: TTodoPreferences;
-begin
-  // The caller's own key, or nobody to keep the preferences for
-  if not TMCPIdentity.TryItemKey(FContext, PreferencesItem, LKey) then
-    Exit(TCallToolReply.Fail(SNoIdentity));
-
-  if ADailyGoal < 1 then
-    ADailyGoal := 1
-  else if ADailyGoal > 50 then
-    ADailyGoal := 50;
-
-  LPreferences.DailyGoal := ADailyGoal;
-  LPreferences.Focus := AFocus.Trim;
-  LPreferences.UpdatedAt := Now();
-
-  // Typed<T> reads and writes a Delphi type through Neon; MCP_COLLECTION_APP
-  // is the collection kept for the application, beside the library's own
-  FStorage.Typed<TTodoPreferences>(MCP_COLLECTION_APP).Put(LKey, LPreferences);
-
-  LText := Format('Saved: %d tasks a day', [ADailyGoal]);
-  if LPreferences.Focus <> '' then
-    LText := LText + ', focusing on ' + LPreferences.Focus;
-  Result := TCallToolReply.Text(LText);
-end;
-
-function TTodoPreferenceTools.GetPreferences: TCallToolResult;
-var
-  LKey, LText: string;
-  LPreferences: TTodoPreferences;
-begin
-  if not TMCPIdentity.TryItemKey(FContext, PreferencesItem, LKey) then
-    Exit(TCallToolReply.Fail(SNoIdentity));
-
-  if not FStorage.Typed<TTodoPreferences>(MCP_COLLECTION_APP).TryGet(LKey, LPreferences) then
-    Exit(TCallToolReply.Text('No preferences saved yet: set_preferences saves them'));
-
-  LText := Format('Daily goal: %d tasks', [LPreferences.DailyGoal]);
-  if LPreferences.Focus <> '' then
-    LText := LText + sLineBreak + 'Focus: ' + LPreferences.Focus;
-  LText := LText + sLineBreak + 'Saved on ' + DateTimeToStr(LPreferences.UpdatedAt);
-  Result := TCallToolReply.Text(LText);
 end;
 
 initialization

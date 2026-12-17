@@ -52,7 +52,7 @@ interface
 {$SCOPEDENUMS ON}
 
 uses
-  System.SysUtils, System.Rtti, System.TypInfo, System.JSON,
+  System.SysUtils, System.Classes, System.Rtti, System.TypInfo, System.JSON,
 
   Neon.Core.Utils,
   Neon.Core.Persistence,
@@ -408,6 +408,92 @@ type
     class function Empty: TCallToolResult;
 
     /// <summary>
+    ///   A successful answer made of one image, already Base64-encoded.
+    /// </summary>
+    /// <param name="AMime">
+    ///   The image's MIME type, e.g. image/png.
+    /// </param>
+    /// <param name="ABase64">
+    ///   The image data in plain Base64, with no line breaks.
+    /// </param>
+    class function Image(const AMime, ABase64: string): TCallToolResult; overload;
+
+    /// <summary>
+    ///   A successful answer made of one image, encoded here.
+    /// </summary>
+    class function Image(const AMime: string; const AData: TBytes): TCallToolResult; overload;
+
+    /// <summary>
+    ///   A successful answer made of one image, read from AStream.
+    /// </summary>
+    /// <remarks>
+    ///   The stream is read from its current position to its end and stays the caller's to free.
+    /// </remarks>
+    class function Image(const AMime: string; AStream: TStream): TCallToolResult; overload;
+
+    /// <summary>
+    ///   A successful answer made of one audio clip, already Base64-encoded.
+    /// </summary>
+    /// <param name="AMime">
+    ///   The clip's MIME type, e.g. audio/wav.
+    /// </param>
+    /// <param name="ABase64">
+    ///   The audio data in plain Base64, with no line breaks.
+    /// </param>
+    class function Audio(const AMime, ABase64: string): TCallToolResult; overload;
+
+    /// <summary>
+    ///   A successful answer made of one audio clip, encoded here.
+    /// </summary>
+    class function Audio(const AMime: string; const AData: TBytes): TCallToolResult; overload;
+
+    /// <summary>
+    ///   A successful answer made of one audio clip, read from AStream.
+    /// </summary>
+    /// <remarks>
+    ///   The stream is read from its current position to its end and stays the caller's to free.
+    /// </remarks>
+    class function Audio(const AMime: string; AStream: TStream): TCallToolResult; overload;
+
+    /// <summary>
+    ///   A successful answer made of one embedded binary resource, already Base64-encoded.
+    /// </summary>
+    /// <param name="AMime">
+    ///   The data's MIME type, e.g. application/pdf.
+    /// </param>
+    /// <param name="ABase64">
+    ///   The data in plain Base64, with no line breaks.
+    /// </param>
+    class function Blob(const AMime, ABase64: string): TCallToolResult; overload;
+
+    /// <summary>
+    ///   A successful answer made of one embedded binary resource, encoded here.
+    /// </summary>
+    class function Blob(const AMime: string; const AData: TBytes): TCallToolResult; overload;
+
+    /// <summary>
+    ///   A successful answer made of one embedded binary resource, read from AStream.
+    /// </summary>
+    /// <remarks>
+    ///   The stream is read from its current position to its end and stays the caller's to free.
+    /// </remarks>
+    class function Blob(const AMime: string; AStream: TStream): TCallToolResult; overload;
+
+    /// <summary>
+    ///   A successful answer made of one link to a resource the client can read or subscribe to.
+    /// </summary>
+    /// <param name="AMime">
+    ///   The MIME type of the linked resource.
+    /// </param>
+    /// <param name="AUri">
+    ///   The resource's URI.
+    /// </param>
+    /// <param name="ADescription">
+    ///   What the resource holds, for the model.
+    /// </param>
+    class function Link(const AMime, AUri, ADescription: string): TCallToolResult;
+
+    /// <summary>
     ///   Wraps a content list the caller built.
     /// </summary>
     class function Content(AContent: TContentList): TCallToolResult;
@@ -416,8 +502,7 @@ type
     ///   A structured answer, plus an optional text copy of it. Ownership of
     ///   AStructured passes to the result.
     /// </summary>
-    class function Structured(AStructured: TJSONValue;
-      const AText: string = ''): TCallToolResult;
+    class function Structured(AStructured: TJSONValue; const AText: string = ''): TCallToolResult;
   end;
 
   /// <summary>
@@ -1176,6 +1261,69 @@ begin
   Result := TCallToolResult.Create;
 end;
 
+class function TCallToolReply.Image(const AMime, ABase64: string): TCallToolResult;
+begin
+  Result := TCallToolResult.Create;
+  Result.Content.AddImage(AMime, ABase64);
+end;
+
+class function TCallToolReply.Image(const AMime: string; const AData: TBytes): TCallToolResult;
+begin
+  Result := Image(AMime, TNetEncoding.Base64String.EncodeBytesToString(AData));
+end;
+
+class function TCallToolReply.Image(const AMime: string; AStream: TStream): TCallToolResult;
+begin
+  if not Assigned(AStream) then
+    raise EMCPException.Create(SMCPResponseNilResult);
+  Result := TCallToolResult.Create;
+  Result.Content.AddImage(AMime, AStream);
+end;
+
+class function TCallToolReply.Audio(const AMime, ABase64: string): TCallToolResult;
+begin
+  Result := TCallToolResult.Create;
+  Result.Content.AddAudio(AMime, ABase64);
+end;
+
+class function TCallToolReply.Audio(const AMime: string; const AData: TBytes): TCallToolResult;
+begin
+  Result := Audio(AMime, TNetEncoding.Base64String.EncodeBytesToString(AData));
+end;
+
+class function TCallToolReply.Audio(const AMime: string; AStream: TStream): TCallToolResult;
+begin
+  if not Assigned(AStream) then
+    raise EMCPException.Create(SMCPResponseNilResult);
+  Result := TCallToolResult.Create;
+  Result.Content.AddAudio(AMime, AStream);
+end;
+
+class function TCallToolReply.Blob(const AMime, ABase64: string): TCallToolResult;
+begin
+  Result := TCallToolResult.Create;
+  Result.Content.AddBlob(AMime, ABase64);
+end;
+
+class function TCallToolReply.Blob(const AMime: string; const AData: TBytes): TCallToolResult;
+begin
+  Result := Blob(AMime, TNetEncoding.Base64String.EncodeBytesToString(AData));
+end;
+
+class function TCallToolReply.Blob(const AMime: string; AStream: TStream): TCallToolResult;
+begin
+  if not Assigned(AStream) then
+    raise EMCPException.Create(SMCPResponseNilResult);
+  Result := TCallToolResult.Create;
+  Result.Content.AddBlob(AMime, AStream);
+end;
+
+class function TCallToolReply.Link(const AMime, AUri, ADescription: string): TCallToolResult;
+begin
+  Result := TCallToolResult.Create;
+  Result.Content.AddLink(AMime, AUri, ADescription);
+end;
+
 class function TCallToolReply.Content(AContent: TContentList): TCallToolResult;
 begin
   if not Assigned(AContent) then
@@ -1204,8 +1352,9 @@ class function TResourceReply.Blob(const AUri, AMimeType: string;
   const AData: TBytes): TReadResourceResult;
 begin
   Result := TReadResourceResult.Create;
+  // Base64String, not Base64: the MIME variant breaks its output into 76-character lines
   Result.AddBase64Content(AUri, AMimeType,
-    TNetEncoding.Base64.EncodeBytesToString(AData));
+    TNetEncoding.Base64String.EncodeBytesToString(AData));
 end;
 
 { TPromptReply }

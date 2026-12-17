@@ -63,6 +63,10 @@ When `Ready` is the right answer, the result is built through the vocabulary of 
 TCallToolReply.Text('done');              // one text block
 TCallToolReply.Fail('not allowed');       // isError: true
 TCallToolReply.Empty;                     // no content
+TCallToolReply.Image('image/png', LBytes);         // one image (Base64 string, TBytes or TStream)
+TCallToolReply.Audio('audio/wav', LStream);        // one audio clip (same three sources)
+TCallToolReply.Blob('application/pdf', LBase64);   // one embedded binary resource (same three sources)
+TCallToolReply.Link('text/plain', 'res://report', 'The report');  // one resource link
 TCallToolReply.Content(LContentList);     // mixed / multi-block
 TCallToolReply.Structured(LJson);         // structuredContent
 
@@ -75,6 +79,8 @@ TPromptReply.User('Summarise this');
 TPromptReply.Assistant('Sure');
 TPromptReply.Message(TRole.User, '...');
 ```
+
+The single-item tool replies take their data three ways: a Base64 string (plain, with no line breaks), `TBytes` (encoded for you) or a `TStream`, read from its current position to its end and left for the caller to free; a nil stream raises. For more than one item, build a `TContentList` and pass it to `Content`.
 
 ## Asking: TMCPInput
 

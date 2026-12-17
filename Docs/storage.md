@@ -20,7 +20,7 @@ That is a bounded in-process store and the default cache policies: `server/disco
 
 Configure `IStorageConfig` once, then call `ApplyConfig`. `ApplyConfig` builds the store and the cache **once**; a second call changes nothing. Its place among the other plugins is free: it finds `IMCPConfig` (whose `Subscriptions` invalidate the cache) and `IOAuthConfig` whether they were configured before or after it.
 
-The design-time wizard (**File > New > Other > MCPConnect > MCP Server Application Wizard**) offers the same choice on its *Storage* page — none, in memory, or files in a folder next to the executable, with or without the response cache — and `Demo/MCPServer` runs on a FileTree store with caching on.
+The design-time wizard (**File > New > Other > MCPConnect > MCP Server Application Wizard**) offers the same choice on its *Storage* page — none, in memory, or files in a folder next to the executable, with or without the response cache — and `Demo/MCPServerStorage` is a server built to show all of it - shared and per-user data, TTLs, tool-call caching, the counters - with a script (`ClientTest/StorageTest.ps1`) that checks every feature end to end.
 
 ## A Complete Configuration
 
@@ -207,7 +207,7 @@ With no owner `TryUserKey` answers `False`, and nothing may be stored per user: 
 ```pascal
 uses
   JRPC.Core,                // TJRPCContext
-  MCPConnect.MCP.Response,  // TCallToolReply
+  MCPConnect.MCP.Response,  // TMCPResponse, TCallToolReply
   MCPConnect.Storage;
 
 type
@@ -217,19 +217,19 @@ type
     [Context] FContext: TJRPCContext;
   public
     [McpTool('set_version', 'Remembers the Delphi version the user works with')]
-    function SetVersion([McpParam('version', 'The Delphi version')] const AVersion: string): TCallToolResult;
+    function SetVersion([McpParam('version', 'The Delphi version')] const AVersion: string): TMCPResponse<string>;
   end;
 
-function TVersionTools.SetVersion(const AVersion: string): TCallToolResult;
+function TVersionTools.SetVersion(const AVersion: string): TMCPResponse<string>;
 var
   LKey: string;
 begin
   // '<owner>:delphi.version', or no owner to keep it for
   if not TMCPIdentity.TryItemKey(FContext, 'delphi.version', LKey) then
-    Exit(TCallToolReply.Fail('Preferences are kept per user: sign in to keep one'));
+    Exit(TMCPResponse<string>.Ready(TCallToolReply.Fail('Preferences are kept per user: sign in to keep one')));
 
   FStorage.Collection(MCP_COLLECTION_APP).Put(LKey, AVersion);
-  Result := TCallToolReply.Text('saved');
+  Result := TMCPResponse<string>.Ok('saved');
 end;
 ```
 
@@ -241,7 +241,7 @@ end;
 * **Give users a way to see and delete what is kept** — a `get_preferences` and a `clear_preferences` tool. On a hosted server it is personal data.
 * **Over memory, per-user entries count against `MaxEntries` for good** and are lost on restart: a hosted server that keeps them belongs on FileTree or NATS (see Caveats).
 
-`Demo/MCPServer` has a working pair, `set_preferences` / `get_preferences` (`TTodoPreferenceTools` in `MCPServer.Tools.pas`): over STDIO it keeps one record under `default:todo.preferences`; over HTTP the demo authenticates nobody, so both tools answer a tool error until OAuth, or a token validator that sets the subject, is configured.
+`Demo/MCPServerStorage` has a working set, `profile_set` / `profile_get` / `profile_clear` (`TProfileTools`): over STDIO one record under `default:profile`; over HTTP its demo token validator gives `alice` and `bob` a subject each, and `guest` none, so the guest gets a tool error.
 
 #### Per-user data and the response cache
 

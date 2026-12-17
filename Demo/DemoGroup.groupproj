@@ -15,6 +15,9 @@
         <Projects Include="MCPServer\WindowsService\MCPWindowsService.dproj">
             <Dependencies/>
         </Projects>
+        <Projects Include="MCPServerStorage\MCPStorageServer.dproj">
+            <Dependencies/>
+        </Projects>
         <Projects Include="MCPServerOAuth\MCPAuthServer.dproj">
             <Dependencies/>
         </Projects>
@@ -65,6 +68,15 @@
     <Target Name="MCPWindowsService:Make">
         <MSBuild Projects="MCPServer\WindowsService\MCPWindowsService.dproj" Targets="Make"/>
     </Target>
+    <Target Name="MCPStorageServer">
+        <MSBuild Projects="MCPServerStorage\MCPStorageServer.dproj"/>
+    </Target>
+    <Target Name="MCPStorageServer:Clean">
+        <MSBuild Projects="MCPServerStorage\MCPStorageServer.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="MCPStorageServer:Make">
+        <MSBuild Projects="MCPServerStorage\MCPStorageServer.dproj" Targets="Make"/>
+    </Target>
     <Target Name="MCPAuthServer">
         <MSBuild Projects="MCPServerOAuth\MCPAuthServer.dproj"/>
     </Target>
@@ -84,13 +96,13 @@
         <MSBuild Projects="MCPClient\MCPClient.dproj" Targets="Make"/>
     </Target>
     <Target Name="Build">
-        <CallTarget Targets="MCPServerStdio;MCPServerIndy;MCPServerWebBroker;MCPWindowsService;MCPAuthServer;MCPClient"/>
+        <CallTarget Targets="MCPServerStdio;MCPServerIndy;MCPServerWebBroker;MCPWindowsService;MCPStorageServer;MCPAuthServer;MCPClient"/>
     </Target>
     <Target Name="Clean">
-        <CallTarget Targets="MCPServerStdio:Clean;MCPServerIndy:Clean;MCPServerWebBroker:Clean;MCPWindowsService:Clean;MCPAuthServer:Clean;MCPClient:Clean"/>
+        <CallTarget Targets="MCPServerStdio:Clean;MCPServerIndy:Clean;MCPServerWebBroker:Clean;MCPWindowsService:Clean;MCPStorageServer:Clean;MCPAuthServer:Clean;MCPClient:Clean"/>
     </Target>
     <Target Name="Make">
-        <CallTarget Targets="MCPServerStdio:Make;MCPServerIndy:Make;MCPServerWebBroker:Make;MCPWindowsService:Make;MCPAuthServer:Make;MCPClient:Make"/>
+        <CallTarget Targets="MCPServerStdio:Make;MCPServerIndy:Make;MCPServerWebBroker:Make;MCPWindowsService:Make;MCPStorageServer:Make;MCPAuthServer:Make;MCPClient:Make"/>
     </Target>
     <Import Project="$(BDS)\Bin\CodeGear.Group.Targets" Condition="Exists('$(BDS)\Bin\CodeGear.Group.Targets')"/>
 </Project>

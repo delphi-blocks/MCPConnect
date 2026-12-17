@@ -1560,7 +1560,11 @@ uses
   MCPConnect.JRPC.Middleware,
   MCPConnect.MCP.Middleware.Default,
   MCPConnect.MCP.Middleware.Headers,
-  MCPConnect.MCP.Middleware.RequestMeta;
+  MCPConnect.MCP.Middleware.RequestMeta,
+  // Linked for its initialization section, which registers the standard MCP methods (server/discover, tools/*,
+  // resources/*, ...). Every MCP server configures IMCPConfig, so the methods can no longer go missing because the
+  // application left this unit out of its uses clause (-32601 on every call).
+  MCPConnect.MCP.Server.Api;
 
 constructor TMCPConfig.Create(AApp: IJRPCApplication);
 begin

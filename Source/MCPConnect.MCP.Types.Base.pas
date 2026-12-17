@@ -1794,7 +1794,8 @@ var
   LData :TStringStream;
 begin
   Result := '';
-  LBase64 := TBase64Encoding.Create;
+  // No line breaks: the parameterless constructor is the MIME variant, which wraps at 76 characters
+  LBase64 := TBase64Encoding.Create(0);
   LData := TStringStream.Create;
   try
     LBase64.Encode(AStream, LData);

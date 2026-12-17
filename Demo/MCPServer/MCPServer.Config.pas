@@ -17,7 +17,6 @@ uses
   MCPConnect.Configuration.MCP,
   MCPConnect.Configuration.Auth,
   MCPConnect.Configuration.Legacy,
-  MCPConnect.Configuration.Storage,
 
   MCPConnect.Content.Writers.RTL
   {$IFDEF FRAMEWORK_VCL}
@@ -87,27 +86,10 @@ begin
 
       .Tools
         .RegisterClass(TTodoTools)
-        .RegisterClass(TTodoPreferenceTools)
         //.RegisterClass(TTodoMrtrTools)
       .BackToMCP
 
     .BackToApp
-
-    // One key-value store for the library and the tools (set_preferences
-    // writes to it), in a folder of its own next to the executable: a FileTree
-    // root must be dedicated, because destroying the store deletes every
-    // folder under it. ParamStr(0), not GetCurrentDir - the STDIO host runs
-    // in whatever directory the client chose.
-    // The response cache sits on the same store: server/discover and the
-    // three lists are answered from it for five minutes; tools/call,
-    // resources/read and prompts/get are not cached. The cache is the
-    // innermost universal middleware, so TDiagnosticMiddleware and
-    // TMCPMiddleware run on a hit too; only the typed middleware and the
-    // handler are skipped.
-    .Plugin.Configure<IStorageConfig>
-      .UseFileTree(ChangeFileExt(ParamStr(0), '.storage'))
-      .EnableResponseCaching
-    .ApplyConfig
 
     // .Plugin.Configure<IAuthTokenConfig>
     //   .SetToken('my-secret-token')
@@ -128,7 +110,6 @@ begin
 
   .Tools
     .UnregisterClass(TTodoTools)
-    .UnregisterClass(TTodoPreferenceTools)
     //.UnregisterClass(TTodoMrtrTools)
   .BackToMCP
 

@@ -22,7 +22,7 @@ unit MCPConnect.Tests.MCP.Response;
 interface
 
 uses
-  System.SysUtils, System.Rtti, System.TypInfo, System.JSON,
+  System.Classes, System.SysUtils, System.Rtti, System.TypInfo, System.JSON,
   System.Generics.Collections,
   DUnitX.TestFramework,
 
@@ -214,6 +214,18 @@ type
   public
     [Test]
     procedure TestToolFailIsAnError();
+    [Test]
+    procedure TestToolImageFromEachSource();
+    [Test]
+    procedure TestToolAudioFromEachSource();
+    [Test]
+    procedure TestToolBlobFromEachSource();
+    [Test]
+    procedure TestToolLinkBuildsAResourceLink();
+    [Test]
+    procedure TestToolStreamRepliesRefuseNil();
+    [Test]
+    procedure TestBase64HasNoLineBreaks();
     [Test]
     procedure TestResourceReplyBuildsContents();
     [Test]
@@ -1040,6 +1052,172 @@ begin
     Assert.IsTrue(LResult.Content[0] is TTextContent);
   finally
     LResult.Free;
+  end;
+end;
+
+const
+  // 'MCP' in Base64, and its bytes
+  REPLY_BASE64 = 'TUNQ';
+
+function ReplyBytes: TBytes;
+begin
+  Result := TEncoding.ASCII.GetBytes('MCP');
+end;
+
+procedure TMCPReplyBuilderTest.TestToolImageFromEachSource;
+var
+  LResult: TCallToolResult;
+  LStream: TBytesStream;
+  LIndex: Integer;
+begin
+  LStream := TBytesStream.Create(ReplyBytes);
+  try
+    for LIndex := 0 to 2 do
+    begin
+      case LIndex of
+        0: LResult := TCallToolReply.Image('image/png', REPLY_BASE64);
+        1: LResult := TCallToolReply.Image('image/png', ReplyBytes);
+      else
+        LResult := TCallToolReply.Image('image/png', LStream);
+      end;
+      try
+        Assert.IsFalse(LResult.IsError.GetValueOrDefault);
+        Assert.AreEqual(1, LResult.Content.Count);
+        Assert.IsTrue(LResult.Content[0] is TImageContent);
+        Assert.AreEqual('image/png', TImageContent(LResult.Content[0]).MimeType);
+        Assert.AreEqual(REPLY_BASE64, TImageContent(LResult.Content[0]).Data);
+      finally
+        LResult.Free;
+      end;
+    end;
+  finally
+    LStream.Free;
+  end;
+end;
+
+procedure TMCPReplyBuilderTest.TestToolAudioFromEachSource;
+var
+  LResult: TCallToolResult;
+  LStream: TBytesStream;
+  LIndex: Integer;
+begin
+  LStream := TBytesStream.Create(ReplyBytes);
+  try
+    for LIndex := 0 to 2 do
+    begin
+      case LIndex of
+        0: LResult := TCallToolReply.Audio('audio/wav', REPLY_BASE64);
+        1: LResult := TCallToolReply.Audio('audio/wav', ReplyBytes);
+      else
+        LResult := TCallToolReply.Audio('audio/wav', LStream);
+      end;
+      try
+        Assert.AreEqual(1, LResult.Content.Count);
+        Assert.IsTrue(LResult.Content[0] is TAudioContent);
+        Assert.AreEqual('audio/wav', TAudioContent(LResult.Content[0]).MimeType);
+        Assert.AreEqual(REPLY_BASE64, TAudioContent(LResult.Content[0]).Data);
+      finally
+        LResult.Free;
+      end;
+    end;
+  finally
+    LStream.Free;
+  end;
+end;
+
+procedure TMCPReplyBuilderTest.TestToolBlobFromEachSource;
+var
+  LResult: TCallToolResult;
+  LStream: TBytesStream;
+  LBlob: TBlobResourceContents;
+  LIndex: Integer;
+begin
+  LStream := TBytesStream.Create(ReplyBytes);
+  try
+    for LIndex := 0 to 2 do
+    begin
+      case LIndex of
+        0: LResult := TCallToolReply.Blob('application/pdf', REPLY_BASE64);
+        1: LResult := TCallToolReply.Blob('application/pdf', ReplyBytes);
+      else
+        LResult := TCallToolReply.Blob('application/pdf', LStream);
+      end;
+      try
+        Assert.AreEqual(1, LResult.Content.Count);
+        Assert.IsTrue(LResult.Content[0] is TEmbeddedResourceBlob);
+        LBlob := TEmbeddedResourceBlob(LResult.Content[0]).Resource;
+        Assert.AreEqual('application/pdf', LBlob.MimeType.Value);
+        Assert.AreEqual(REPLY_BASE64, LBlob.Blob);
+      finally
+        LResult.Free;
+      end;
+    end;
+  finally
+    LStream.Free;
+  end;
+end;
+
+procedure TMCPReplyBuilderTest.TestToolLinkBuildsAResourceLink;
+var
+  LResult: TCallToolResult;
+  LLink: TResourceLink;
+begin
+  LResult := TCallToolReply.Link('text/plain', 'resource://report', 'The report');
+  try
+    Assert.AreEqual(1, LResult.Content.Count);
+    Assert.IsTrue(LResult.Content[0] is TResourceLink);
+    LLink := TResourceLink(LResult.Content[0]);
+    Assert.AreEqual('resource://report', LLink.Uri);
+    Assert.AreEqual('text/plain', LLink.MimeType);
+    Assert.AreEqual('The report', LLink.Description);
+  finally
+    LResult.Free;
+  end;
+end;
+
+procedure TMCPReplyBuilderTest.TestToolStreamRepliesRefuseNil;
+begin
+  Assert.WillRaise(procedure begin TCallToolReply.Image('image/png', TStream(nil)).Free end, EMCPException);
+  Assert.WillRaise(procedure begin TCallToolReply.Audio('audio/wav', TStream(nil)).Free end, EMCPException);
+  Assert.WillRaise(procedure begin TCallToolReply.Blob('application/pdf', TStream(nil)).Free end, EMCPException);
+end;
+
+procedure TMCPReplyBuilderTest.TestBase64HasNoLineBreaks;
+var
+  LData: TBytes;
+  LStream: TBytesStream;
+  LTool: TCallToolResult;
+  LResource: TReadResourceResult;
+begin
+  // 200 bytes encode to 268 characters, past the 76 where the MIME variant would wrap
+  SetLength(LData, 200);
+  FillChar(LData[0], Length(LData), $41);
+
+  LTool := TCallToolReply.Image('image/png', LData);
+  try
+    Assert.AreEqual(0, Pos(#10, TImageContent(LTool.Content[0]).Data));
+  finally
+    LTool.Free;
+  end;
+
+  LStream := TBytesStream.Create(LData);
+  try
+    LTool := TCallToolReply.Image('image/png', LStream);
+    try
+      Assert.AreEqual(0, Pos(#10, TImageContent(LTool.Content[0]).Data));
+      Assert.AreEqual(268, Length(TImageContent(LTool.Content[0]).Data));
+    finally
+      LTool.Free;
+    end;
+  finally
+    LStream.Free;
+  end;
+
+  LResource := TResourceReply.Blob('resource://x', 'application/octet-stream', LData);
+  try
+    Assert.AreEqual(0, Pos(#10, (LResource.Contents[0] as TBlobResourceContents).Blob));
+  finally
+    LResource.Free;
   end;
 end;
 

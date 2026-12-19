@@ -292,7 +292,10 @@ begin
   Writeln('Server   : ', AClient.ServerInfo.Name, ' ', AClient.ServerInfo.Version);
   if AClient.ServerInfo.Description.HasValue then
     Writeln('About    : ', AClient.ServerInfo.Description.Value);
-  Writeln('Protocol : ', AClient.ProtocolVersion);
+  if AClient.IsLegacy then
+    Writeln('Protocol : ', AClient.ProtocolVersion, ' (pre-2026 server: initialize handshake)')
+  else
+    Writeln('Protocol : ', AClient.ProtocolVersion);
   if AClient.Instructions <> '' then
     Writeln('Guide    : ', AClient.Instructions);
 end;
@@ -482,8 +485,9 @@ begin
     end;
 
     try
-      LClient.Connect;
+      // Before Connect: a pre-2026 server learns the client capabilities at initialize, once
       InstallHandlers(LClient);
+      LClient.Connect;
       PrintServer(LClient);
 
       // Tools

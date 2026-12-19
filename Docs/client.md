@@ -1,0 +1,560 @@
+# The MCP Client
+
+MCPConnect is mostly about *serving* MCP, but it also ships a client: a Delphi application can connect to any MCP server that speaks the 2026-07-28 revision — or, through the legacy mode, one of the 2025 revisions — over Streamable HTTP or stdio, list and call its tools, read its resources, get its prompts, answer the questions a server asks back (MRTR), and listen for change notifications.
+
+Everything lives in three units under `Source/`:
+
+| Unit | What it holds |
+|---|---|
+| `MCPConnect.Client` | `TMCPClient`, the handler types, `IMCPSubscription`, `EMCPClientInputRequiredError`, `EMCPHTTPStatusError`, `TMCPClientErrors`, `IMCPLegacyTransport` |
+| `MCPConnect.Client.Transport.HTTP` | `TMCPHTTPTransport`: Streamable HTTP (POST + SSE), bearer token, `Mcp-Param-*` headers |
+| `MCPConnect.Client.Transport.Stdio` | `TMCPStdioTransport`: launches a server process and speaks to it over stdin/stdout (Windows) |
+
+The JSON-RPC half — the envelope, the streaming dispatch, the multiplexed connection — comes from `JRPC.Client` and `JRPC.Connection` in `Libs/JRPC/Source`.
+
+The reference program is `Demo/MCPClient` (`MCPClient.dpr`), a console client that walks every feature described here against the demo servers.
+
+::: warning Provisional
+This feature is under development on the `feature/mcp-2026-07-28` branch. Names and signatures may still change before release.
+:::
+
+## Feature Overview
+
+| Feature | MCP method | API |
+|---|---|---|
+| Discovery and version negotiation | `server/discover` | `Connect`, `ServerInfo`, `Capabilities`, `Instructions`, `ProtocolVersion` |
+| Pre-2026 servers | `initialize`, `notifications/initialized` | `Protocol`, `IsLegacy`, `ProbeTimeout` |
+| List tools (all pages) | `tools/list` | `ListTools` |
+| Call a tool, typed result | `tools/call` | `CallTool` |
+| List resources / templates (all pages) | `resources/list`, `resources/templates/list` | `ListResources`, `ListResourceTemplates` |
+| Read a resource, typed contents | `resources/read` | `ReadResource` |
+| List prompts (all pages) | `prompts/list` | `ListPrompts` |
+| Get a prompt, typed messages | `prompts/get` | `GetPrompt` |
+| Argument completion | `completion/complete` | `Complete` |
+| Answer server questions (MRTR) | `elicitation/create`, `sampling/createMessage`, `roots/list` | `OnElicitation`, `OnSampling`, `OnRoots` |
+| Progress and log notifications | `notifications/progress`, `notifications/message` | `OnNotification` |
+| Change notifications | `subscriptions/listen` | `Listen`, `IMCPSubscription` (HTTP only) |
+| Cancellation on timeout | `notifications/cancelled` | `CallTimeout` (stdio) |
+| Header mirroring | `x-mcp-header` → `Mcp-Param-*` | automatic over HTTP |
+| Any other method | — | `Call`, `ExecuteAs<T>` |
+
+## Setup
+
+The client units are not part of `MCPConnect.dpk`: add them to your project (or compile them from source, as the demo does). The search path needs `Source/`, `Libs/JRPC/Source/` and `Libs/Neon/Source/`.
+
+```pascal
+uses
+  System.JSON,
+  JRPC.Core, JRPC.Client, JRPC.Connection,
+  MCPConnect.Client,
+  MCPConnect.Client.Transport.HTTP,    // for HTTP
+  MCPConnect.Client.Transport.Stdio,   // for stdio
+  MCPConnect.MCP.Types.Base,
+  MCPConnect.MCP.Types.Tool,
+  MCPConnect.MCP.Types.Tools,
+  MCPConnect.MCP.Types.Resources,
+  MCPConnect.MCP.Types.Prompts,
+  MCPConnect.MCP.Types.Mrtr,
+  MCPConnect.MCP.Types.Subscriptions;
+```
+
+## Connecting
+
+A client is a transport plus a `TMCPClient`. `Connect` must be called first: it sends `server/discover` (or, for a pre-2026 server, `initialize` — see [Pre-2026 Servers](#pre-2026-servers-legacy-mode)) and records what the server said about itself.
+
+### Over HTTP
+
+```pascal
+var
+  LTransport: IJRPCStreamingTransport;
+  LClient: TMCPClient;
+begin
+  // URL, optional bearer token, timeout in ms (default 30000; 0 = none)
+  LTransport := TMCPHTTPTransport.Create('http://localhost:8080/mcp', 'my-token');
+  LClient := TMCPClient.Create(LTransport);
+  try
+    LClient.Connect;
+    Writeln(LClient.ServerInfo.Name, ' ', LClient.ServerInfo.Version);
+    Writeln('Protocol: ', LClient.ProtocolVersion);
+    // ...
+  finally
+    LClient.Free;
+  end;
+end;
+```
+
+`TMCPHTTPTransport` posts one request per call, with the Streamable HTTP headers (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` for `tools/call`, `resources/read` and `prompts/get`) and `Authorization: Bearer <token>` when a token is given. The answer is read as it arrives: an SSE body is dispatched event by event, so progress and log notifications reach the client while the call is still running; a plain JSON body is one frame at the end. `URL`, `Token` and `Timeout` are properties and can be changed later.
+
+An error status (300 or more) is never streamed: if its body is a JSON-RPC error (a `-32020` header mismatch, a `-32022` version refusal) it is raised as that error, otherwise as an HTTP status error.
+
+### Over stdio
+
+```pascal
+var
+  LTransport: IJRPCMessageTransport;
+  LClient: TMCPClient;
+begin
+  // The command line goes to CreateProcess as is: quote paths with spaces
+  LTransport := TMCPStdioTransport.Create('"C:\Servers\MCPServerStdio.exe"');
+  LClient := TMCPClient.Create(LTransport);
+  try
+    LClient.CallTimeout := 60000;   // ms; 0 (default) waits forever
+    LClient.Connect;
+    // ...
+  finally
+    LClient.Free;
+  end;
+end;
+```
+
+`TMCPStdioTransport` starts the server as a child process, one UTF-8 JSON message per line. An optional second argument sets the child's working directory. Details worth knowing:
+
+- The child runs in a **job object** of its own, so whatever it starts (the real server behind `cmd /c` or `npx`) goes with it. Closing the transport closes the child's stdin, waits `CloseTimeout` ms (default 5000) for it to exit, then terminates the whole tree. The job is kill-on-close, so the tree dies even if your process crashes.
+- The child's **stderr is drained and discarded** — stdout is the protocol channel, and a full stderr pipe would block the child.
+- `ProcessId` returns the child's PID.
+- The client owns a `TJRPCConnection` whose reader thread multiplexes replies, notifications and peer requests.
+
+### What Connect does
+
+With `Protocol = Modern`, or with the default `Auto` against a 2026 server:
+
+- Sends `server/discover` with the latest protocol version the client knows.
+- If the server answers `-32022 UnsupportedProtocolVersion`, picks the first version both sides support and asks again; if there is none, the server's error is raised unchanged.
+- Fills `ProtocolVersion`, `ServerInfo` (name, version, description), `Capabilities` (`TServerCapabilities`) and `Instructions`.
+
+From then on every request carries the `_meta` the 2026-07-28 revision requires: protocol version, `clientInfo` (`MCPConnect` / `1.0`, see `MCP_CLIENT_NAME` / `MCP_CLIENT_VERSION`) and the client capabilities — which are derived from the handlers you assign (see [MRTR](#answering-the-server-mrtr)).
+
+Calling `Connect` again starts over (a legacy session in progress is ended first).
+
+### Pre-2026 servers (legacy mode)
+
+Most MCP servers in the wild still speak a 2025 revision: they expect an `initialize` handshake, and over HTTP a session. The client speaks that too. `Protocol` chooses:
+
+| `Protocol` | What `Connect` does |
+|---|---|
+| `Auto` (default) | `server/discover` first; the handshake when the server does not understand it |
+| `Modern` | `server/discover` only |
+| `Legacy` | the handshake only |
+
+`Auto` falls back to the handshake when `server/discover` is answered with a JSON-RPC error other than `-32022`, with HTTP `400`, `404` or `405` and no JSON-RPC body (`EMCPHTTPStatusError`), or — over stdio — not at all within `ProbeTimeout` ms (default 10000), since some older servers ignore a request that comes before `initialize`. A `401`, `403`, a `5xx` or a connection failure is raised as is. When the server does not know `initialize` either, the `server/discover` error is the one raised.
+
+The handshake sends `initialize` asking for `2025-11-25`, accepts `2025-11-25`, `2025-06-18` or `2025-03-26` in the answer (`MCP_LEGACY_CLIENT_VERSIONS`; anything else raises), fills `ProtocolVersion`, `ServerInfo`, `Capabilities` and `Instructions` from the result, then sends `notifications/initialized`. `IsLegacy` is then `True`, and:
+
+- **Requests carry no 2026 `_meta`**: the `io.modelcontextprotocol/*` keys are stripped, a progress token stays.
+- **Over HTTP, the session**: the `Mcp-Session-Id` the server assigned and the negotiated `MCP-Protocol-Version` go on every request; `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*` are not sent. Freeing the client (or calling `Connect` again) ends the session with an HTTP `DELETE`, best effort. A server that drops the session answers `404`: call `Connect` again.
+- **The server asks with requests of its own.** Elicitation, sampling and roots arrive as JSON-RPC requests (`elicitation/create`, `sampling/createMessage`, `roots/list`) instead of `input_required` results; the same `OnElicitation`, `OnSampling` and `OnRoots` handlers answer them, `ping` is answered automatically, and a request with no handler is refused with `-32601`. Over HTTP the request comes on the answer stream of the running call and the client answers it with a POST of its own; over stdio it is answered on the reader thread.
+- **Capabilities are declared once, at `initialize`**: assign the handlers *before* `Connect`.
+- **No `subscriptions/listen`**: `Listen` raises. Over stdio a legacy server's change notifications reach `OnNotification` as they come.
+
+```pascal
+LClient := TMCPClient.Create(TMCPStdioTransport.Create('npx -y @modelcontextprotocol/server-everything'));
+LClient.OnElicitation := AskTheUser;   // before Connect
+LClient.Connect;                       // Auto: falls back to initialize
+if LClient.IsLegacy then
+  Writeln('Speaking ', LClient.ProtocolVersion, ' to ', LClient.ServerInfo.Name);
+```
+
+Not covered: `logging/setLevel`, `resources/subscribe`, the standalone `GET` stream for server notifications over HTTP, and the 2024-11-05 HTTP+SSE transport.
+
+## Tools
+
+### Listing
+
+```pascal
+var
+  LTools: TMCPTools;
+  LTool: TMCPTool;
+begin
+  LTools := LClient.ListTools;   // caller owns the list and the tools
+  try
+    for LTool in LTools do
+      if LTool.Description.HasValue then
+        Writeln(LTool.Name, ' - ', LTool.Description.Value)
+      else
+        Writeln(LTool.Name);
+  finally
+    LTools.Free;
+  end;
+end;
+```
+
+Every `List*` method returns the **whole** list: it follows `nextCursor` page after page. Two guards stop a misbehaving server from looping forever: a cursor seen twice raises, and so does paging past `MCP_CLIENT_MAX_PAGES` (1000) pages. `TMCPTool` exposes `Name`, `Description`, `InputSchema`, `OutputSchema`, `Annotations` and the rest of the tool definition.
+
+### Calling
+
+```pascal
+var
+  LArgs: TJSONObject;
+  LResult: TCallToolResult;
+  LContent: TToolContent;
+begin
+  LArgs := TJSONObject.ParseJSONValue('{"title":"Buy milk"}') as TJSONObject;
+  try
+    LResult := LClient.CallTool('add_task', LArgs);   // arguments are cloned: LArgs stays yours
+    try
+      if LResult.IsError.HasValue and LResult.IsError.Value then
+        Writeln('The tool reported a failure');
+
+      for LContent in LResult.Content do
+        if LContent is TTextContent then
+          Writeln(TTextContent(LContent).Text)
+        else if LContent is TImageContent then
+          Writeln('image, ', TImageContent(LContent).MimeType)
+        else if LContent is TAudioContent then
+          Writeln('audio')
+        else if LContent is TResourceLink then
+          Writeln('link: ', TResourceLink(LContent).Uri);
+
+      if Assigned(LResult.StructuredContent) then
+        Writeln('structured: ', LResult.StructuredContent.ToJSON);
+    finally
+      LResult.Free;
+    end;
+  finally
+    LArgs.Free;
+  end;
+end;
+```
+
+The result is **typed**: each content item is created as its concrete class (`TTextContent`, `TImageContent`, `TAudioContent`, `TResourceLink`, `TEmbeddedResourceText`, `TEmbeddedResourceBlob`), so `is`/casts work. A content type the client does not know raises rather than being dropped. `StructuredContent` is any JSON value (an object, an array, a scalar), owned by the result.
+
+A tool failure (`isError: true`) is **part of the result**, not an exception. Exceptions are reserved for protocol errors: an unknown tool, invalid params, a transport failure (`EJRPCRemoteError`, `EJRPCClientError`).
+
+Pass `nil` (or omit the argument) for a tool that takes no arguments.
+
+### Calling with full control
+
+The overload that takes `TCallToolRequestParams` is how a progress token or a log level is attached to a call:
+
+```pascal
+var
+  LParams: TCallToolRequestParams;
+  LResult: TCallToolResult;
+begin
+  LParams := TCallToolRequestParams.Create;
+  try
+    LParams.Name := 'import_tasks';
+    LParams.Arguments.AddPair('file', 'tasks.csv');
+    LParams.RequestMeta.SetProgressToken('import-1');          // ask for notifications/progress
+    LParams.RequestMeta.LogLevel := TMCPLogLevel.Info;          // ask for notifications/message
+
+    LResult := LClient.CallTool(LParams);    // LParams stays yours
+    try
+      // ...
+    finally
+      LResult.Free;
+    end;
+  finally
+    LParams.Free;
+  end;
+end;
+```
+
+During an MRTR round trip the client writes the answers and `requestState` into these params; it puts them back as you left them when the call ends, however it ends, so the same object can be reused.
+
+### Header mirroring (`x-mcp-header`)
+
+A tool can annotate a parameter with `x-mcp-header` in its `inputSchema`, asking the client to copy that argument into an `Mcp-Param-<Name>` HTTP header. Over HTTP this is **automatic**:
+
+- every `ListTools` hands the definitions to the transport, which records which arguments to mirror;
+- the first `CallTool` lists the tools itself when nothing has been listed yet;
+- `tools/call` then carries one `Mcp-Param-*` header per annotated argument present (nested paths included).
+
+If listing fails, the call still goes out without the headers; a server that requires them refuses with a `-32020 HeaderMismatch`, which is the more useful error. Stdio has no headers and skips all of this.
+
+## Resources
+
+```pascal
+var
+  LResources: TMCPResources;
+  LTemplates: TMCPTemplates;
+  LResult: TReadResourceResult;
+  LContent: TResourceContents;
+begin
+  LResources := LClient.ListResources;            // all pages, caller owns
+  LTemplates := LClient.ListResourceTemplates;    // all pages, caller owns
+  try
+    for var LRes in LResources do
+      Writeln(LRes.Uri, ' - ', LRes.Name);
+    for var LTpl in LTemplates do
+      Writeln(LTpl.UriTemplate.Value);
+  finally
+    LTemplates.Free;
+    LResources.Free;
+  end;
+
+  LResult := LClient.ReadResource('text://todo/summary');
+  try
+    for LContent in LResult.Contents do
+      if LContent is TTextResourceContents then
+        Writeln(TTextResourceContents(LContent).Text)
+      else if LContent is TBlobResourceContents then
+        Writeln(Length(TBlobResourceContents(LContent).Blob), ' base64 chars');
+  finally
+    LResult.Free;
+  end;
+end;
+```
+
+Each content item is a `TTextResourceContents` or a `TBlobResourceContents`. The result also carries the server's cache hints, `TtlMs` and `CacheScope`, and its `ResultMeta`. To read a templated resource, expand the template yourself and pass the concrete URI.
+
+`resources/read` may answer `input_required`: the client runs the [MRTR](#answering-the-server-mrtr) round trip with the same handlers `CallTool` uses.
+
+## Prompts
+
+```pascal
+var
+  LPrompts: TMCPPrompts;
+  LArgs: TJSONObject;
+  LResult: TGetPromptResult;
+  LMessage: TPromptMessageBase;
+begin
+  LPrompts := LClient.ListPrompts;    // all pages, caller owns
+  LPrompts.Free;
+
+  LArgs := TJSONObject.Create;
+  try
+    LArgs.AddPair('focus_area', 'work');
+    LResult := LClient.GetPrompt('weekly-review', LArgs);   // LArgs is cloned
+    try
+      for LMessage in LResult.Messages do
+        if LMessage is TPromptMessage<TTextContent> then
+        begin
+          if LMessage.Role = TRole.User then Write('user: ') else Write('assistant: ');
+          Writeln(TPromptMessage<TTextContent>(LMessage).Content.Text);
+        end;
+    finally
+      LResult.Free;
+    end;
+  finally
+    LArgs.Free;
+  end;
+end;
+```
+
+Each message is a `TPromptMessage<T>` with the concrete content class (`TTextContent`, `TImageContent`, `TAudioContent`, `TResourceLink`, `TEmbeddedResourceText`, `TEmbeddedResourceBlob`) and a `Role`. A `GetPrompt(TGetPromptRequestParams)` overload exists for params you build yourself. `prompts/get` also supports MRTR.
+
+## Completion
+
+`completion/complete` asks the server for suggested values of a prompt argument or a resource-template placeholder:
+
+```pascal
+var
+  LRef: TMCPCompletionReference;
+  LResult: TCompleteResult;
+  LValue: string;
+begin
+  LRef := TMCPCompletionReference.Create;
+  try
+    LRef.&Type := MCP_REF_PROMPT;      // or MCP_REF_RESOURCE, with Uri instead of Name
+    LRef.Name := 'weekly-review';
+
+    LResult := LClient.Complete(LRef, 'focus_area', 'wo');   // argument name, value typed so far
+    try
+      for LValue in LResult.Completion.Values do
+        Writeln(LValue);
+      // LResult.Completion.Total and .HasMore are nullable
+    finally
+      LResult.Free;
+    end;
+  finally
+    LRef.Free;
+  end;
+end;
+```
+
+The `Complete(TCompleteRequestParams)` overload takes params you build yourself (for example with a `context` of already-filled arguments).
+
+## Answering the Server (MRTR)
+
+In 2026-07-28 a server cannot call the client back. Instead, `tools/call`, `resources/read` and `prompts/get` may answer with an `input_required` result: a set of requests for the client — ask the user (elicitation), run an LLM (sampling), list the workspace roots — plus an opaque `requestState`. The client fulfils them and retries the call with the answers. See [response.md](response.md) for the server side.
+
+`TMCPClient` runs this loop for you. Assign a handler for each kind you can answer:
+
+```pascal
+LClient.OnElicitation :=
+  function(const ARequest: TElicitRequestParams): TElicitResult
+  begin
+    // ARequest.Message: the question; ARequest.RequestedSchema: the form (JSON Schema)
+    Result := TElicitResult.Create;
+    Result.Action := TElicitAction.Accept;          // or Decline, Cancel
+    Result.Content := TJSONObject.Create;
+    Result.Content.AddPair('confirm', TJSONBool.Create(True));
+  end;
+
+LClient.OnSampling :=
+  function(const ARequest: TCreateMessageRequestParams): TCreateMessageResult
+  begin
+    // ARequest.Messages, ARequest.MaxTokens, ARequest.SystemPrompt, ...
+    Result := TCreateMessageResult.Create;
+    Result.Role := TRole.Assistant;
+    Result.Model := 'my-llm';
+    Result.StopReason := 'endTurn';
+    Result.AddText('...the model''s answer...');
+  end;
+
+LClient.OnRoots :=
+  function(const ARequest: TListRootsParams): TListRootsResult
+  begin
+    Result := TListRootsResult.Create;
+    Result.Roots.Add(TRoot.Create);
+    Result.Roots[0].Uri := 'file:///C:/Work/project';
+    Result.Roots[0].Name := 'Project';
+  end;
+```
+
+Rules:
+
+- **Assigning a handler declares the capability.** Every request's `_meta` carries client capabilities built from the handlers present: `elicitation.form` for `OnElicitation`, `sampling` for `OnSampling`, `roots` for `OnRoots`. A server that needs a capability you did not declare refuses with `-32021`; `TMCPClientErrors.TryRequiredCapabilities` decodes which ones. Only the *form* mode of elicitation is supported, not the URL mode.
+- **The client owns what a handler returns.** The request object passed in is valid only during the call.
+- A handler must return an object: `nil` raises.
+- The loop retries up to `MCP_CLIENT_MAX_ROUNDS` (10) times, then raises.
+- **No handler for a request kind** raises `EMCPClientInputRequiredError`. Its `Payload` is the full `input_required` result (`inputRequests`, `requestState`), so you can report it precisely or continue by hand with the `TCallToolRequestParams` overload (fill `InputResponses` and `RequestState`).
+
+## Notifications During a Call
+
+Progress and log notifications the server sends while a call is running arrive on `OnNotification`, in order:
+
+```pascal
+LClient.OnNotification :=
+  procedure(const ANotification: TJRPCNotification)
+  begin
+    if ANotification.Method = 'notifications/progress' then
+      Writeln('progress: ', ANotification.Params.ToJSON)
+    else if ANotification.Method = 'notifications/message' then
+      Writeln('log: ', ANotification.Params.ToJSON);
+  end;
+```
+
+A server only sends them when the request asked: set a progress token and/or a log level on the request params (see [Calling with full control](#calling-with-full-control)). Over HTTP they arrive only if the server streams the answer as SSE. The callback runs on the thread that reads the answer (the reader thread over stdio), so marshal to the main thread before touching UI.
+
+`OnError` reports a failure of the call itself, once per call.
+
+## Listening for Changes (`subscriptions/listen`)
+
+List changes and resource updates travel on a long-lived `subscriptions/listen` stream. `Listen` opens one and returns once the server acknowledges it:
+
+```pascal
+var
+  LFilter: TSubscriptionFilter;
+  LSub: IMCPSubscription;
+begin
+  // A listen holds an HTTP request open: give it a transport of its own, with no timeout
+  LClient.TransportFactory :=
+    function: IJRPCStreamingTransport
+    begin
+      Result := TMCPHTTPTransport.Create('http://localhost:8080/mcp', 'my-token', 0);
+    end;
+
+  LFilter := TSubscriptionFilter.Create;
+  try
+    LFilter.ToolsListChanged := True;
+    LFilter.PromptsListChanged := True;
+    LFilter.ResourcesListChanged := True;
+    LFilter.ResourceSubscriptions := ['text://todo/summary'];
+
+    LSub := LClient.Listen(LFilter,
+      procedure(const ANotification: TJRPCNotification)
+      begin
+        // notifications/tools/list_changed, notifications/resources/updated, ...
+        Writeln('changed: ', ANotification.Method);
+      end);
+  finally
+    LFilter.Free;    // the filter is copied into the request
+  end;
+
+  // ... other calls keep working on the client's own transport ...
+
+  LSub.Close;        // stop the stream (idempotent)
+  LSub.Wait(5000);   // wait for it to end
+  LSub := nil;
+end;
+```
+
+- `Listen` blocks until the server's `notifications/subscriptions/acknowledged`, up to `ListenTimeout` ms (default 10000; 0 waits forever). A refusal, a timeout or a stream that ends before the acknowledgement (an empty body, a `202`, a non-SSE page) raises `EJRPCClientError`.
+- The callback runs on the stream's own thread; the notification object is valid only during the call.
+- `IMCPSubscription`: `Close`, `Completed`, `Wait`/`Wait(ATimeout)`, `Acknowledged`. The stream ends when you close it, when the server closes it, or on a transport error.
+- Without a `TransportFactory` the client reuses its own transport, which is safe only if nothing else is called until the subscription closes.
+- **HTTP only for now**: over stdio `Listen` raises `EJRPCClientError`.
+
+## Timeouts and Cancellation
+
+| Setting | Applies to | Default |
+|---|---|---|
+| `TMCPHTTPTransport.Create(..., ATimeout)` / `.Timeout` | each HTTP call | 30000 ms (0 = none) |
+| `TMCPClient.CallTimeout` | each call over stdio | 0 (wait forever) |
+| `TMCPClient.ListenTimeout` | the wait for a listen acknowledgement | 10000 ms |
+| `TMCPClient.ProbeTimeout` | the `Auto` probe over stdio, before falling back to `initialize` | 10000 ms |
+| `TMCPStdioTransport.CloseTimeout` | the child's grace period on close | 5000 ms |
+
+When a stdio call times out the client does more than stop waiting: it sends `notifications/cancelled` for the request, so the server stops working on an answer nobody will read, then raises `EJRPCClientError`.
+
+## Errors
+
+| Situation | What you get |
+|---|---|
+| The tool ran and failed | `TCallToolResult.IsError = True` — no exception |
+| The server answered a JSON-RPC error | `EJRPCRemoteError` with `Code`, `Message` and `ErrorData` |
+| Unsupported protocol version (`-32022`) | handled by `Connect`; otherwise `TMCPClientErrors.TryUnsupportedVersion(E, LData)` decodes the requested and supported versions |
+| Missing client capability (`-32021`) | `TMCPClientErrors.TryRequiredCapabilities(E, LCaps)` |
+| `input_required` with no handler | `EMCPClientInputRequiredError` with the raw `Payload` |
+| HTTP error status with no JSON-RPC body | `EMCPHTTPStatusError` (an `EJRPCClientError`) with `StatusCode` |
+| Legacy server answers an unknown protocol version | `EJRPCClientError` |
+| Transport, timeout, malformed answer, endless paging | `EJRPCClientError` |
+
+```pascal
+try
+  LResult := LClient.CallTool('delete_task', LArgs);
+except
+  on E: EMCPClientInputRequiredError do
+    Writeln('Needs input: ', E.Payload.ToJSON);
+  on E: EJRPCRemoteError do
+    Writeln('Server error ', E.Code, ': ', E.Message);
+end;
+```
+
+## Calling Other Methods
+
+For a method without a typed wrapper, `Call` returns the raw `result` and `ExecuteAs<T>` deserializes it with the MCP Neon configuration. Both fill in the per-request `_meta`, so the params must be a `TRequestMetaParams` (or descendant) — they are required, and stay yours:
+
+```pascal
+var
+  LParams: TRequestMetaParams;
+  LRaw: TJSONValue;
+begin
+  LParams := TRequestMetaParams.Create;
+  try
+    LRaw := LClient.Call('server/discover', LParams);   // caller owns LRaw
+    try
+      Writeln(LRaw.ToJSON);
+    finally
+      LRaw.Free;
+    end;
+  finally
+    LParams.Free;
+  end;
+end;
+```
+
+## Ownership at a Glance
+
+- Results (`TCallToolResult`, `TReadResourceResult`, `TGetPromptResult`, `TCompleteResult`) and lists (`TMCPTools`, `TMCPResources`, `TMCPTemplates`, `TMCPPrompts`) belong to the **caller**: free them.
+- Arguments and params passed in stay the **caller's**: they are cloned or borrowed, never taken.
+- Objects returned by MRTR handlers belong to the **client**.
+- Objects passed to callbacks (handler requests, notifications) are valid **only during the callback**.
+- Transports are reference counted: hold them through an interface variable.
+
+## Limitations
+
+- One request at a time per client over HTTP; use another `TMCPClient` (or the listen `TransportFactory`) for parallel work.
+- `subscriptions/listen` is not implemented over stdio, and does not exist for a pre-2026 server.
+- Elicitation supports the form mode only (no URL elicitation).
+- `TMCPStdioTransport` is Windows-only (process, pipes and job objects through `Winapi.Windows`).
+- Legacy mode covers the 2025 revisions only partly: see [what is not covered](#pre-2026-servers-legacy-mode).
+
+## See Also
+
+- `Demo/MCPClient` — the console client demo and its README
+- [response.md](response.md) — the server side of MRTR
+- [notifications.md](notifications.md) — the server side of notifications and `subscriptions/listen`
+- [oauth.md](oauth.md) — obtaining the bearer token for a protected server

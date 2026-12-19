@@ -82,12 +82,30 @@ type
   ///   tool's inputSchema annotates with "x-mcp-header". The annotations come
   ///   from the client (IMCPToolHeadersTransport), which hands over every
   ///   tools/list it reads.
+  ///
+  ///   For a pre-2026 server (IMCPLegacyTransport) the request headers are the
+  ///   older ones - MCP-Protocol-Version once negotiated, and the Mcp-Session-Id
+  ///   the server assigned at initialize - and a request the server sends on an
+  ///   answer stream is answered with a POST of its own, while the stream goes on.
   /// </remarks>
   TMCPHTTPTransport = class(TInterfacedObject,
     IJRPCClientTransport,
     IJRPCStreamingTransport,
     IJRPCAbortableTransport,
-    IMCPToolHeadersTransport)
+    IMCPToolHeadersTransport,
+    IMCPLegacyTransport)
+  private
+    FLegacyLock: TCriticalSection;
+    FLegacy: Boolean;
+    FLegacyVersion: string;
+    FSessionId: string;
+    FPeerHandler: TMCPPeerRequestHandler;
+
+    function BuildLegacyHeaders: TNetHeaders;
+    function IsLegacy: Boolean;
+    function PeerHandler: TMCPPeerRequestHandler;
+    procedure CaptureSession(const AResponse: IHTTPResponse);
+    class function IsPeerRequest(const AJSON: string): Boolean; static;
   private
     FURL: string;
     FToken: string;
@@ -159,6 +177,32 @@ type
     ///   True once UpdateToolHeaders has run.
     /// </summary>
     function ToolHeadersKnown: Boolean;
+
+    /// <summary>
+    ///   Switches between the pre-2026 headers and the 2026-07-28 ones, forgetting the session.
+    /// </summary>
+    procedure SetLegacy(AEnabled: Boolean);
+
+    /// <summary>
+    ///   The version a legacy handshake settled on, sent as MCP-Protocol-Version.
+    /// </summary>
+    procedure SetLegacyVersion(const AVersion: string);
+
+    /// <summary>
+    ///   The Mcp-Session-Id the server assigned, empty when none.
+    /// </summary>
+    function LegacySessionId: string;
+
+    /// <summary>
+    ///   Sends DELETE with the session id and forgets it. Never raises: a server may answer 405,
+    ///   and one that is gone needs no telling.
+    /// </summary>
+    procedure EndLegacySession;
+
+    /// <summary>
+    ///   Who answers the requests a legacy server sends on an answer stream.
+    /// </summary>
+    procedure SetPeerRequestHandler(const AHandler: TMCPPeerRequestHandler);
 
     property URL: string read FURL write FURL;
     property Token: string read FToken write FToken;
@@ -591,10 +635,13 @@ begin
   FToolHeadersKnown := False;
   FToolHeadersLock := TCriticalSection.Create;
   FRequestLock := TCriticalSection.Create;
+  FLegacyLock := TCriticalSection.Create;
 end;
 
 destructor TMCPHTTPTransport.Destroy;
 begin
+  FPeerHandler := nil;
+  FLegacyLock.Free;
   FRequest := nil;
   FRequestLock.Free;
   FToolHeadersLock.Free;
@@ -902,10 +949,179 @@ begin
     Result := '';
 end;
 
+procedure TMCPHTTPTransport.SetLegacy(AEnabled: Boolean);
+begin
+  FLegacyLock.Enter;
+  try
+    FLegacy := AEnabled;
+    FLegacyVersion := '';
+    FSessionId := '';
+  finally
+    FLegacyLock.Leave;
+  end;
+end;
+
+procedure TMCPHTTPTransport.SetLegacyVersion(const AVersion: string);
+begin
+  FLegacyLock.Enter;
+  try
+    FLegacyVersion := AVersion;
+  finally
+    FLegacyLock.Leave;
+  end;
+end;
+
+function TMCPHTTPTransport.LegacySessionId: string;
+begin
+  FLegacyLock.Enter;
+  try
+    Result := FSessionId;
+  finally
+    FLegacyLock.Leave;
+  end;
+end;
+
+function TMCPHTTPTransport.IsLegacy: Boolean;
+begin
+  FLegacyLock.Enter;
+  try
+    Result := FLegacy;
+  finally
+    FLegacyLock.Leave;
+  end;
+end;
+
+procedure TMCPHTTPTransport.SetPeerRequestHandler(const AHandler: TMCPPeerRequestHandler);
+begin
+  FLegacyLock.Enter;
+  try
+    FPeerHandler := AHandler;
+  finally
+    FLegacyLock.Leave;
+  end;
+end;
+
+function TMCPHTTPTransport.PeerHandler: TMCPPeerRequestHandler;
+begin
+  FLegacyLock.Enter;
+  try
+    Result := FPeerHandler;
+  finally
+    FLegacyLock.Leave;
+  end;
+end;
+
+procedure TMCPHTTPTransport.CaptureSession(const AResponse: IHTTPResponse);
+var
+  LSession: string;
+begin
+  if not Assigned(AResponse) then
+    Exit;
+
+  LSession := AResponse.HeaderValue[MCP_HEADER_SESSION_ID];
+  if LSession = '' then
+    Exit;
+
+  FLegacyLock.Enter;
+  try
+    // Assigned by the answer to initialize; kept for every request after it
+    if FLegacy then
+      FSessionId := LSession;
+  finally
+    FLegacyLock.Leave;
+  end;
+end;
+
+function TMCPHTTPTransport.BuildLegacyHeaders: TNetHeaders;
+var
+  LVersion, LSession: string;
+begin
+  FLegacyLock.Enter;
+  try
+    LVersion := FLegacyVersion;
+    LSession := FSessionId;
+  finally
+    FLegacyLock.Leave;
+  end;
+
+  // No Mcp-Method, Mcp-Name or Mcp-Param-*: those are 2026 headers
+  Result := [
+    TNameValuePair.Create('Content-Type', 'application/json'),
+    TNameValuePair.Create('Accept', 'application/json, text/event-stream')
+  ];
+
+  // Not on initialize itself: the version is what it negotiates
+  if LVersion <> '' then
+    Result := Result + [TNameValuePair.Create('MCP-Protocol-Version', LVersion)];
+
+  if LSession <> '' then
+    Result := Result + [TNameValuePair.Create(MCP_HEADER_SESSION_ID, LSession)];
+
+  if FToken <> '' then
+    Result := Result + [TNameValuePair.Create('Authorization', 'Bearer ' + FToken)];
+end;
+
+class function TMCPHTTPTransport.IsPeerRequest(const AJSON: string): Boolean;
+var
+  LValue: TJSONValue;
+begin
+  // A request has a method and an id; a notification has no id, a response no method
+  LValue := TJSONObject.ParseJSONValue(AJSON);
+  try
+    Result := (LValue is TJSONObject) and
+      Assigned(TJSONObject(LValue).GetValue('method')) and
+      Assigned(TJSONObject(LValue).GetValue('id'));
+  finally
+    LValue.Free;
+  end;
+end;
+
+procedure TMCPHTTPTransport.EndLegacySession;
+var
+  LHTTP: THTTPClient;
+  LHeaders: TNetHeaders;
+  LSession: string;
+  LTimeout: Cardinal;
+begin
+  LSession := LegacySessionId;
+  if LSession = '' then
+    Exit;
+
+  LHeaders := BuildLegacyHeaders;
+
+  FLegacyLock.Enter;
+  try
+    FSessionId := '';
+  finally
+    FLegacyLock.Leave;
+  end;
+
+  // A courtesy to the server, so a short wait: it runs on Connect and when the client goes
+  LTimeout := FTimeout;
+  if (LTimeout = 0) or (LTimeout > 5000) then
+    LTimeout := 5000;
+
+  try
+    LHTTP := THTTPClient.Create;
+    try
+      LHTTP.ConnectionTimeout := LTimeout;
+      LHTTP.ResponseTimeout := LTimeout;
+      LHTTP.Delete(FURL, nil, LHeaders);
+    finally
+      LHTTP.Free;
+    end;
+  except
+    // 405 (the server does not let clients end sessions), a dead server: nothing to do either way
+  end;
+end;
+
 function TMCPHTTPTransport.BuildHeaders(const ARequest: string): TNetHeaders;
 var
   LMethod, LVersion, LName: string;
 begin
+  if IsLegacy then
+    Exit(BuildLegacyHeaders);
+
   LMethod := ExtractField(ARequest, 'method');
   LVersion := ExtractVersion(ARequest);
   if LVersion = '' then
@@ -942,11 +1158,30 @@ var
   LReceiver: TMCPHTTPReceiver;
   LSink: TMCPHTTPSink;
   LRequest: IHTTPRequest;
+  LOnFrame: TJRPCFrameProc;
+  LPeerHandler: TMCPPeerRequestHandler;
 begin
   // A new call starts clean: Abort only speaks for the stream in progress.
   TInterlocked.Exchange(FAborted, 0);
 
-  LReceiver := TMCPHTTPReceiver.Create(AOnFrame, @FAborted);
+  LOnFrame := AOnFrame;
+  LPeerHandler := PeerHandler();
+  if IsLegacy and Assigned(LPeerHandler) then
+    // A legacy server asks for elicitation, sampling or roots in the middle of the answer: the
+    // request is answered with a POST of its own, and the stream goes on to the real answer.
+    LOnFrame :=
+      function(const AJSON: string): Boolean
+      begin
+        if IsPeerRequest(AJSON) then
+        begin
+          Send(LPeerHandler(AJSON));
+          Exit(True);
+        end;
+
+        Result := AOnFrame(AJSON);
+      end;
+
+  LReceiver := TMCPHTTPReceiver.Create(LOnFrame, @FAborted);
   LSink := TMCPHTTPSink.Create(LReceiver);
   LHTTP := THTTPClient.Create;
   try
@@ -997,14 +1232,34 @@ begin
       Exit;
 
     if Assigned(LResponse) then
-      LReceiver.Finish(LResponse.StatusCode)
+    begin
+      if LResponse.StatusCode < 300 then
+        CaptureSession(LResponse);
+
+      try
+        LReceiver.Finish(LResponse.StatusCode);
+      except
+        // A refusal whose JSON-RPC body the client could not take as the answer - an error under
+        // an id of the server's own ("server-error"), say - is still a refusal with a status, and
+        // the status is what the caller can act on.
+        on E: EJRPCRemoteError do
+          raise;
+        on E: EJRPCClientError do
+        begin
+          if LResponse.StatusCode < 400 then
+            raise;
+          raise EMCPHTTPStatusError.Create(LResponse.StatusCode, Format(SMCPHTTPStatusError,
+            [LResponse.StatusCode, FURL, E.Message]));
+        end;
+      end;
+    end
     else
       LReceiver.Finish(0);
 
     if Assigned(LResponse) and (LResponse.StatusCode >= 400) and
       (not LReceiver.Emitted) then
-      raise EJRPCClientError.CreateFmt(SMCPHTTPStatusError,
-        [LResponse.StatusCode, FURL, LResponse.StatusText]);
+      raise EMCPHTTPStatusError.Create(LResponse.StatusCode, Format(SMCPHTTPStatusError,
+        [LResponse.StatusCode, FURL, LResponse.StatusText]));
   finally
     LHTTP.Free;
     LSink.Free;
@@ -1037,8 +1292,8 @@ begin
     end;
 
     if Assigned(LResponse) and (LResponse.StatusCode >= 400) then
-      raise EJRPCClientError.CreateFmt(SMCPHTTPStatusError,
-        [LResponse.StatusCode, FURL, LResponse.StatusText]);
+      raise EMCPHTTPStatusError.Create(LResponse.StatusCode, Format(SMCPHTTPStatusError,
+        [LResponse.StatusCode, FURL, LResponse.StatusText]));
   finally
     LHTTP.Free;
   end;

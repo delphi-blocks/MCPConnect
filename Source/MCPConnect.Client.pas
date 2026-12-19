@@ -16,6 +16,9 @@ unit MCPConnect.Client;
 
 interface
 
+{$I MCPConnect.inc}
+{$SCOPEDENUMS ON}
+
 uses
   System.SysUtils, System.Classes, System.JSON, System.Rtti, System.TypInfo,
   System.Generics.Collections, System.SyncObjs,
@@ -64,6 +67,31 @@ const
   /// </remarks>
   MCP_CLIENT_MAX_PAGES = 1000;
 
+  /// <summary>
+  ///   The revision a legacy handshake asks for: the newest one before 2026-07-28.
+  /// </summary>
+  MCP_LEGACY_CLIENT_LATEST_VERSION = '2025-11-25';
+
+  /// <summary>
+  ///   The pre-2026 revisions the client accepts in an initialize result, newest first.
+  /// </summary>
+  /// <remarks>
+  ///   All three share the handshake, the Streamable HTTP session and the shapes the client reads.
+  ///   2024-11-05 is not among them: its HTTP transport is the older SSE one, a different protocol.
+  /// </remarks>
+  MCP_LEGACY_CLIENT_VERSIONS: array[0..2] of string = ('2025-11-25', '2025-06-18', '2025-03-26');
+
+  /// <summary>
+  ///   Milliseconds the automatic protocol detection waits for a server/discover answer over a
+  ///   connection (stdio) before it tries the legacy handshake.
+  /// </summary>
+  MCP_CLIENT_PROBE_TIMEOUT = 10000;
+
+  /// <summary>
+  ///   The HTTP header a pre-2026 Streamable HTTP server names its session with.
+  /// </summary>
+  MCP_HEADER_SESSION_ID = 'Mcp-Session-Id';
+
 resourcestring
   SMCPClientParamsRequired = 'The request params are required: they carry the per-request "_meta"';
   SMCPClientParamsSerialization = 'The request params could not be serialized to JSON';
@@ -84,8 +112,98 @@ resourcestring
   SMCPListenEndedBeforeAck = 'The subscription stream ended before the server acknowledged it';
   SMCPListenInvalidFrame = 'The subscription stream carried an unreadable message';
   SMCPListenRefused = 'The subscription was refused: %s';
+  SMCPListenLegacy = 'subscriptions/listen does not exist before 2026-07-28: a legacy server sends its ' +
+    'change notifications without one';
+  SMCPClientLegacyVersion = 'The server answered initialize with protocol version [%s], which this client does not speak';
+  SMCPClientPeerMethodUnknown = 'The client does not answer [%s]';
+  SMCPClientPeerNoHandler = 'The client has no handler for [%s]';
 
 type
+  /// <summary>
+  ///   Which revision of the protocol TMCPClient.Connect speaks.
+  /// </summary>
+  TMCPClientProtocol = (
+    /// <summary>
+    ///   2026-07-28 first; when the server does not understand server/discover, the pre-2026
+    ///   initialize handshake.
+    /// </summary>
+    Auto,
+
+    /// <summary>
+    ///   2026-07-28 only: server/discover and the per-request "_meta".
+    /// </summary>
+    Modern,
+
+    /// <summary>
+    ///   The pre-2026 handshake only (2025-11-25, 2025-06-18, 2025-03-26).
+    /// </summary>
+    Legacy);
+
+  /// <summary>
+  ///   An HTTP answer of 400 or more that carried no JSON-RPC message.
+  /// </summary>
+  /// <remarks>
+  ///   An EJRPCClientError like any other transport failure; the status is kept so the protocol
+  ///   detection can tell a server that does not know the request (400, 404, 405) from one that
+  ///   refuses the caller (401, 403).
+  /// </remarks>
+  EMCPHTTPStatusError = class(EJRPCClientError)
+  private
+    FStatusCode: Integer;
+  public
+    constructor Create(AStatusCode: Integer; const AMessage: string); reintroduce;
+
+    /// <summary>
+    ///   The HTTP status of the answer.
+    /// </summary>
+    property StatusCode: Integer read FStatusCode;
+  end;
+
+  /// <summary>
+  ///   Answers a request the server sent: takes the JSON-RPC request, returns the JSON-RPC
+  ///   response or error to send back.
+  /// </summary>
+  TMCPPeerRequestHandler = reference to function(const ARequest: string): string;
+
+  /// <summary>
+  ///   What a transport does differently for a pre-2026 server: the Streamable HTTP session,
+  ///   the request headers of the older revisions, and requests the server sends on the answer
+  ///   stream.
+  /// </summary>
+  /// <remarks>
+  ///   Optional: a transport without headers or sessions (stdio) does not implement it, and the
+  ///   client then has nothing to tell it.
+  /// </remarks>
+  IMCPLegacyTransport = interface
+  ['{8F2D6C41-3B7E-4A95-9E10-5C2A7D4B9F63}']
+    /// <summary>
+    ///   Switches to the pre-2026 headers (True) or back to the 2026-07-28 ones (False). Either
+    ///   way the session and the version are forgotten.
+    /// </summary>
+    procedure SetLegacy(AEnabled: Boolean);
+
+    /// <summary>
+    ///   The version the handshake settled on, sent as MCP-Protocol-Version from then on.
+    /// </summary>
+    procedure SetLegacyVersion(const AVersion: string);
+
+    /// <summary>
+    ///   The session the server assigned at initialize, empty when it assigned none.
+    /// </summary>
+    function LegacySessionId: string;
+
+    /// <summary>
+    ///   Tells the server the session is over (HTTP DELETE) and forgets it. Best effort: never
+    ///   raises.
+    /// </summary>
+    procedure EndLegacySession;
+
+    /// <summary>
+    ///   Who answers the requests a legacy server sends on an answer stream; nil to stop.
+    /// </summary>
+    procedure SetPeerRequestHandler(const AHandler: TMCPPeerRequestHandler);
+  end;
+
   /// <summary>
   ///   Called with an "elicitation/create" request from the server.
   /// </summary>
@@ -258,8 +376,26 @@ type
     FOnRoots: TMCPRootsHandler;
     FTransportFactory: TFunc<IJRPCStreamingTransport>;
     FListenTimeout: Cardinal;
+    FProtocol: TMCPClientProtocol;
+    FLegacy: Boolean;
+    FProbing: Boolean;
+    FProbeTimeout: Cardinal;
 
     procedure InitState;
+    procedure ConnectModern;
+    procedure ConnectLegacy;
+    procedure ConnectAuto;
+    function ShouldFallBack(E: Exception): Boolean;
+    procedure ResetProtocol;
+    procedure ReadLegacyInitialize(AValue: TJSONObject);
+    function CallRaw(const AMethod: string; AParams: TJSONObject): TJSONValue;
+    procedure NotifyRaw(const AMethod: string);
+    procedure StripModernMeta(AValue: TJSONObject);
+    function LegacyTransport: IMCPLegacyTransport;
+    function EffectiveTimeout: Cardinal;
+    function ServePeerRequest(const AMethod: string; AParams: TJSONValue): TJSONObject;
+    function AnswerPeerRequest(const ARequest: string): string;
+    procedure HandleConnectionRequest(const ARequest: TJRPCRequest);
     procedure ForwardNotification(const ANotification: TJRPCNotification);
     procedure ForwardError(E: Exception);
     procedure ApplyMeta(AParams: TRequestMetaParams);
@@ -302,12 +438,24 @@ type
     destructor Destroy; override;
 
     /// <summary>
-    ///   Calls server/discover, negotiates the protocol version and records
-    ///   the server identity and capabilities.
+    ///   Learns who the server is and which revision it speaks, and records the server identity
+    ///   and capabilities.
     /// </summary>
     /// <remarks>
-    ///   A server that answers -32022 is asked again with a version both sides
-    ///   speak; when there is none, the peer's error is raised unchanged.
+    ///   With Protocol = Modern this is server/discover: a server that answers -32022 is asked
+    ///   again with a version both sides speak; when there is none, the peer's error is raised
+    ///   unchanged.
+    ///
+    ///   With Protocol = Legacy it is the pre-2026 handshake: initialize, then
+    ///   notifications/initialized. The capabilities are declared once, there, so OnElicitation,
+    ///   OnSampling and OnRoots must be assigned before Connect.
+    ///
+    ///   With Protocol = Auto (the default) server/discover is tried first, and the handshake when
+    ///   the server does not understand it: a JSON-RPC error other than -32022, an HTTP 400, 404 or
+    ///   405, or - over stdio - no answer within ProbeTimeout. When initialize is unknown too, the
+    ///   server/discover error is the one raised.
+    ///
+    ///   Calling Connect again starts over: a legacy session in progress is ended first.
     /// </remarks>
     procedure Connect;
 
@@ -430,12 +578,42 @@ type
     ///   nothing else is called until the subscription closes.
     ///
     ///   Over a connection transport (stdio) listen is not implemented yet and
-    ///   raises EJRPCClientError.
+    ///   raises EJRPCClientError, and so it does on a legacy server, which has no
+    ///   such method: over stdio its notifications reach OnNotification as they come.
     /// </remarks>
     function Listen(const AFilter: TSubscriptionFilter; const AOnNotification: TMCPSubscriptionNotification): IMCPSubscription;
 
-    /// <summary>The version negotiated by Connect.</summary>
+    /// <summary>
+    ///   The version negotiated by Connect: 2026-07-28, or one of MCP_LEGACY_CLIENT_VERSIONS.
+    /// </summary>
     property ProtocolVersion: string read FProtocolVersion;
+
+    /// <summary>
+    ///   Which revision Connect speaks. Default Auto.
+    /// </summary>
+    property Protocol: TMCPClientProtocol read FProtocol write FProtocol;
+
+    /// <summary>
+    ///   True once Connect has settled on the pre-2026 handshake.
+    /// </summary>
+    /// <remarks>
+    ///   What changes then: requests carry no 2026 "_meta" (only a progress token); over HTTP
+    ///   they carry the session the server assigned; the server asks for elicitation, sampling and
+    ///   roots with requests of its own, which the same handlers answer; and Listen is not
+    ///   available.
+    /// </remarks>
+    property IsLegacy: Boolean read FLegacy;
+
+    /// <summary>
+    ///   Milliseconds Protocol = Auto waits for server/discover over a connection (stdio) before
+    ///   it tries the legacy handshake. Default MCP_CLIENT_PROBE_TIMEOUT; 0 waits as CallTimeout
+    ///   does.
+    /// </summary>
+    /// <remarks>
+    ///   A pre-2026 stdio server may ignore a request that comes before initialize instead of
+    ///   refusing it. Over HTTP the transport's own timeout applies.
+    /// </remarks>
+    property ProbeTimeout: Cardinal read FProbeTimeout write FProbeTimeout;
 
     /// <summary>
     ///   Milliseconds Call waits for an answer on a connection transport; 0
@@ -486,6 +664,12 @@ type
     ///   tool result. Assigning it also declares the elicitation/form client
     ///   capability in every request.
     /// </summary>
+    /// <remarks>
+    ///   A legacy server sends the same request as a JSON-RPC request of its own, answered by the
+    ///   same handler - over stdio on the connection's reader thread, over HTTP on the thread of
+    ///   the call whose answer stream carried it. The three handlers must then be assigned before
+    ///   Connect, which is where a legacy client declares its capabilities.
+    /// </remarks>
     property OnElicitation: TMCPElicitationHandler
       read FOnElicitation write FOnElicitation;
 
@@ -510,6 +694,8 @@ type
 implementation
 
 uses
+  System.StrUtils,
+
   Neon.Core.Nullables,
 
   MCPConnect.MCP.Types.Notifications;
@@ -591,9 +777,13 @@ begin
   FCapabilities := TServerCapabilities.Create;
   FCallTimeout := 0;
   FListenTimeout := 10000;
+  FProtocol := TMCPClientProtocol.Auto;
+  FProbeTimeout := MCP_CLIENT_PROBE_TIMEOUT;
 end;
 
 constructor TMCPClient.Create(const ATransport: IJRPCStreamingTransport);
+var
+  LLegacy: IMCPLegacyTransport;
 begin
   inherited Create;
   InitState;
@@ -604,6 +794,11 @@ begin
   FJRPC.NeonConfig := MCPNeonConfig;
   FJRPC.OnNotification := ForwardNotification;
   FJRPC.OnError := ForwardError;
+
+  // A legacy server asks for input with requests of its own, on the answer stream of the call
+  // that needs it: the transport hands them over to be answered.
+  if Supports(ATransport, IMCPLegacyTransport, LLegacy) then
+    LLegacy.SetPeerRequestHandler(AnswerPeerRequest);
 end;
 
 constructor TMCPClient.Create(const ATransport: IJRPCMessageTransport);
@@ -614,11 +809,26 @@ begin
   FConnection := TJRPCConnection.Create(ATransport);
   FConnection.OnNotification := ForwardNotification;
   FConnection.OnError := ForwardError;
+  // Only a legacy server sends requests; a 2026 one asks through input_required results.
+  FConnection.OnRequest := HandleConnectionRequest;
   FConnection.Open;
 end;
 
 destructor TMCPClient.Destroy;
+var
+  LLegacy: IMCPLegacyTransport;
 begin
+  // The transport may outlive the client (the caller holds it too): it must not call back
+  // into a freed object, and a legacy HTTP session is ended rather than left to expire.
+  LLegacy := LegacyTransport;
+  if Assigned(LLegacy) then
+  begin
+    LLegacy.SetPeerRequestHandler(nil);
+    if FLegacy then
+      LLegacy.EndLegacySession;
+  end;
+  LLegacy := nil;
+
   FConnection.Free;
   FJRPC.Free;
   FCapabilities.Free;
@@ -665,8 +875,13 @@ begin
     raise EJRPCClientError.Create(SMCPClientParamsSerialization);
   end;
 
-  // Declare only the capabilities the configured handlers actually provide.
-  PatchCapabilities(TJSONObject(LParamsJSON));
+  if FLegacy then
+    // The older revisions have no per-request version or capabilities: they were stated once,
+    // at initialize. What stays is theirs too, such as a progress token.
+    StripModernMeta(TJSONObject(LParamsJSON))
+  else
+    // Declare only the capabilities the configured handlers actually provide.
+    PatchCapabilities(TJSONObject(LParamsJSON));
 
   Result := TJRPCRequest.Create;
   try
@@ -699,6 +914,28 @@ begin
   finally
     LCaps.Free;
   end;
+end;
+
+procedure TMCPClient.StripModernMeta(AValue: TJSONObject);
+var
+  LMeta: TJSONValue;
+  LIndex: Integer;
+  LName: string;
+begin
+  LMeta := AValue.GetValue('_meta');
+  if not (LMeta is TJSONObject) then
+    Exit;
+
+  // Every key under the 2026 prefix: version, capabilities, client info, log level.
+  for LIndex := TJSONObject(LMeta).Count - 1 downto 0 do
+  begin
+    LName := TJSONObject(LMeta).Pairs[LIndex].JsonString.Value;
+    if LName.StartsWith('io.modelcontextprotocol/') then
+      TJSONObject(LMeta).RemovePair(LName).Free;
+  end;
+
+  if TJSONObject(LMeta).Count = 0 then
+    AValue.RemovePair('_meta').Free;
 end;
 
 function TMCPClient.BuildCapabilitiesJSON: TJSONObject;
@@ -759,6 +996,351 @@ begin
 end;
 
 procedure TMCPClient.Connect;
+begin
+  // A second Connect starts over: the session of the first one is ended, and the transport goes
+  // back to the 2026 headers until the handshake says otherwise.
+  ResetProtocol;
+  FInstructions := '';
+
+  case FProtocol of
+    TMCPClientProtocol.Modern: ConnectModern;
+    TMCPClientProtocol.Legacy: ConnectLegacy;
+  else
+    ConnectAuto;
+  end;
+end;
+
+procedure TMCPClient.ConnectAuto;
+var
+  LProbeError: Exception;
+  LError: Exception;
+begin
+  LProbeError := nil;
+
+  FProbing := True;
+  try
+    try
+      ConnectModern;
+    except
+      on E: Exception do
+      begin
+        if not ShouldFallBack(E) then
+          raise;
+
+        // Kept: when the server does not know initialize either, this is the error worth reporting
+        LProbeError := Exception(AcquireExceptionObject);
+      end;
+    end;
+  finally
+    FProbing := False;
+  end;
+
+  if not Assigned(LProbeError) then
+    Exit;
+
+  try
+    try
+      ConnectLegacy;
+    except
+      on E: EJRPCRemoteError do
+      begin
+        // initialize unknown as well: a 2026 server that refused server/discover for a reason of
+        // its own, which is what the caller has to see.
+        if E.Code <> JRPC_METHOD_NOT_FOUND then
+          raise;
+
+        LError := LProbeError;
+        LProbeError := nil;
+        raise LError;
+      end;
+    end;
+  finally
+    LProbeError.Free;
+  end;
+end;
+
+function TMCPClient.ShouldFallBack(E: Exception): Boolean;
+begin
+  // A refusal in JSON-RPC: Method Not Found from a server that only knows initialize, or the
+  // "not initialized" error some SDKs answer instead. -32022 is a 2026 server talking.
+  if E is EJRPCRemoteError then
+    Exit(EJRPCRemoteError(E).Code <> MCP_UNSUPPORTED_PROTOCOL_VERSION);
+
+  // An HTTP refusal with no JSON-RPC body: a pre-2026 server that wants a session first (400),
+  // or an endpoint that does not route the request (404, 405). 401 and 403 are about the caller,
+  // and the handshake would only be refused the same way.
+  if E is EMCPHTTPStatusError then
+    case EMCPHTTPStatusError(E).StatusCode of
+      400, 404, 405: Exit(True);
+    else
+      Exit(False);
+    end;
+
+  // Over stdio: no answer within ProbeTimeout. A pre-2026 server may drop a request that comes
+  // before initialize; a server that died fails the handshake just as fast, with its own error.
+  Result := Assigned(FConnection) and (E is EJRPCClientError);
+end;
+
+procedure TMCPClient.ResetProtocol;
+var
+  LLegacy: IMCPLegacyTransport;
+begin
+  LLegacy := LegacyTransport;
+  if Assigned(LLegacy) then
+  begin
+    if FLegacy then
+      LLegacy.EndLegacySession;
+    LLegacy.SetLegacy(False);
+  end;
+
+  FLegacy := False;
+  FProtocolVersion := MCP_LATEST_PROTOCOL_VERSION;
+end;
+
+function TMCPClient.LegacyTransport: IMCPLegacyTransport;
+begin
+  Result := nil;
+  if Assigned(FJRPC) then
+    Supports(FJRPC.Transport, IMCPLegacyTransport, Result);
+end;
+
+function TMCPClient.EffectiveTimeout: Cardinal;
+begin
+  Result := FCallTimeout;
+
+  // The probe gives up sooner than an ordinary call: the answer may never come.
+  if FProbing and (FProbeTimeout > 0) and ((Result = 0) or (FProbeTimeout < Result)) then
+    Result := FProbeTimeout;
+end;
+
+function TMCPClient.CallRaw(const AMethod: string; AParams: TJSONObject): TJSONValue;
+var
+  LRequest: TJRPCRequest;
+begin
+  LRequest := TJRPCRequest.Create;
+  try
+    LRequest.Method := AMethod;
+    // The request owns the params from here
+    LRequest.Params := AParams;
+    Result := ExecuteRequest(LRequest);
+  finally
+    LRequest.Free;
+  end;
+end;
+
+procedure TMCPClient.NotifyRaw(const AMethod: string);
+var
+  LNotification: TJRPCNotification;
+begin
+  LNotification := TJRPCNotification.Create;
+  try
+    LNotification.Method := AMethod;
+    // No params at all: a null "params" is left out of the message, as the older revisions expect
+    if Assigned(FConnection) then
+      FConnection.Notify(LNotification)
+    else
+      FJRPC.Execute(LNotification);
+  finally
+    LNotification.Free;
+  end;
+end;
+
+procedure TMCPClient.ConnectLegacy;
+var
+  LLegacy: IMCPLegacyTransport;
+  LParams, LClientInfo: TJSONObject;
+  LValue: TJSONValue;
+  LVersion: string;
+begin
+  LLegacy := LegacyTransport;
+  if Assigned(LLegacy) then
+    LLegacy.SetLegacy(True);
+
+  FLegacy := True;
+  FProtocolVersion := MCP_LEGACY_CLIENT_LATEST_VERSION;
+
+  try
+    LParams := TJSONObject.Create;
+    try
+      LParams.AddPair('protocolVersion', MCP_LEGACY_CLIENT_LATEST_VERSION);
+      // Declared once, for the whole session: the handlers assigned now are the ones that count
+      LParams.AddPair('capabilities', BuildCapabilitiesJSON);
+
+      LClientInfo := TJSONObject.Create;
+      LParams.AddPair('clientInfo', LClientInfo);
+      LClientInfo.AddPair('name', MCP_CLIENT_NAME);
+      LClientInfo.AddPair('version', MCP_CLIENT_VERSION);
+    except
+      LParams.Free;
+      raise;
+    end;
+
+    LValue := CallRaw('initialize', LParams);
+    try
+      if not (LValue is TJSONObject) then
+        raise EJRPCClientError.Create(SMCPClientResultNotObject);
+
+      // The server answers with the version it will speak, which need not be the one asked for
+      LVersion := TJSONObject(LValue).GetValue<string>('protocolVersion', '');
+      if not MatchStr(LVersion, MCP_LEGACY_CLIENT_VERSIONS) then
+        raise EJRPCClientError.CreateFmt(SMCPClientLegacyVersion, [LVersion]);
+
+      FProtocolVersion := LVersion;
+      ReadLegacyInitialize(TJSONObject(LValue));
+    finally
+      LValue.Free;
+    end;
+
+    if Assigned(LLegacy) then
+      LLegacy.SetLegacyVersion(LVersion);
+
+    NotifyRaw('notifications/initialized');
+  except
+    // A half-made session is no session: end it and go back to the 2026 headers
+    ResetProtocol;
+    raise;
+  end;
+end;
+
+procedure TMCPClient.ReadLegacyInitialize(AValue: TJSONObject);
+var
+  LCapabilities, LServerInfo, LInstructions: TJSONValue;
+  LParsed: TServerCapabilities;
+begin
+  // The same shape a 2026 server reports its capabilities in, so the same class reads it
+  LCapabilities := AValue.GetValue('capabilities');
+  LParsed := TServerCapabilities.Create;
+  try
+    if LCapabilities is TJSONObject then
+      TNeon.JSONToObject(LParsed, TJSONObject(LCapabilities), MCPNeonConfig);
+    FCapabilities.Assign(LParsed);
+  finally
+    LParsed.Free;
+  end;
+
+  LServerInfo := AValue.GetValue('serverInfo');
+  if LServerInfo is TJSONObject then
+  begin
+    FServerInfo.Name := TJSONObject(LServerInfo).GetValue<string>('name', '');
+    FServerInfo.Version := TJSONObject(LServerInfo).GetValue<string>('version', '');
+    // 2025-11-25 added a description; the older revisions leave it out
+    if IsJSONString(TJSONObject(LServerInfo).GetValue('description')) then
+      FServerInfo.Description := TJSONObject(LServerInfo).GetValue<string>('description', '');
+  end;
+
+  LInstructions := AValue.GetValue('instructions');
+  if IsJSONString(LInstructions) then
+    FInstructions := LInstructions.Value;
+end;
+
+function TMCPClient.ServePeerRequest(const AMethod: string; AParams: TJSONValue): TJSONObject;
+var
+  LRequest: TInputRequest;
+  LRaw: TJSONObject;
+  LAnswer: TObject;
+begin
+  if AMethod = 'ping' then
+    Exit(TJSONObject.Create);
+
+  // A legacy server request has the shape of a 2026 input request - a method and its params - so
+  // the same class decodes it, and the same handlers answer it.
+  LRequest := TInputRequest.Create;
+  try
+    LRaw := TJSONObject.Create;
+    LRequest.Raw := LRaw;
+    LRaw.AddPair('method', AMethod);
+    if Assigned(AParams) and not (AParams is TJSONNull) then
+      LRaw.AddPair('params', AParams.Clone as TJSONValue);
+
+    if not LRequest.Resolve then
+      raise EJRPCMethodNotFoundError.CreateFmt(SMCPClientPeerMethodUnknown, [AMethod]);
+
+    LAnswer := nil;
+    if LRequest.Method = MCP_INPUT_ELICITATION then
+    begin
+      if Assigned(FOnElicitation) then
+        LAnswer := FOnElicitation(LRequest.AsElicitation);
+    end
+    else if LRequest.Method = MCP_INPUT_SAMPLING then
+    begin
+      if Assigned(FOnSampling) then
+        LAnswer := FOnSampling(LRequest.AsSampling);
+    end
+    else if Assigned(FOnRoots) then
+      LAnswer := FOnRoots(LRequest.AsRoots);
+
+    if not Assigned(LAnswer) then
+    begin
+      // No handler means the capability was never declared: the server should not have asked
+      if ((LRequest.Method = MCP_INPUT_ELICITATION) and not Assigned(FOnElicitation)) or
+        ((LRequest.Method = MCP_INPUT_SAMPLING) and not Assigned(FOnSampling)) or
+        ((LRequest.Method = MCP_INPUT_ROOTS) and not Assigned(FOnRoots)) then
+        raise EJRPCMethodNotFoundError.CreateFmt(SMCPClientPeerNoHandler, [AMethod]);
+
+      raise EJRPCException.CreateFmt(SMCPClientInputHandlerNil, [AMethod]);
+    end;
+
+    try
+      Result := TJSONObject.ParseJSONValue(TNeon.ObjectToJSONString(LAnswer, MCPNeonConfig)) as TJSONObject;
+    finally
+      LAnswer.Free;
+    end;
+  finally
+    LRequest.Free;
+  end;
+end;
+
+function TMCPClient.AnswerPeerRequest(const ARequest: string): string;
+var
+  LRequest: TJRPCRequest;
+  LResponse: TJRPCResponse;
+  LError: TJRPCError;
+begin
+  LRequest := TJRPCRequest.CreateFromJson(ARequest);
+  try
+    try
+      LResponse := TJRPCResponse.Create;
+      try
+        LResponse.Id := LRequest.Id;
+        LResponse.Result := ServePeerRequest(LRequest.Method, LRequest.Params);
+        Result := LResponse.ToJson;
+      finally
+        LResponse.Free;
+      end;
+    except
+      on E: Exception do
+      begin
+        // The server is waiting for an answer under this id, whatever went wrong: an
+        // EJRPCException with its own code, anything else as an internal error.
+        LError := TJRPCError.CreateFromException(E, LRequest.Id);
+        try
+          Result := LError.ToJson;
+        finally
+          LError.Free;
+        end;
+      end;
+    end;
+  finally
+    LRequest.Free;
+  end;
+end;
+
+procedure TMCPClient.HandleConnectionRequest(const ARequest: TJRPCRequest);
+var
+  LResponse: TJRPCResponse;
+begin
+  // An exception goes back to the connection, which answers it under the request's id
+  LResponse := TJRPCResponse.Create;
+  try
+    LResponse.Id := ARequest.Id;
+    LResponse.Result := ServePeerRequest(ARequest.Method, ARequest.Params);
+    FConnection.Respond(LResponse);
+  finally
+    LResponse.Free;
+  end;
+end;
+
+procedure TMCPClient.ConnectModern;
 var
   LResult: TDiscoverResult;
 begin
@@ -881,6 +1463,10 @@ procedure TMCPClient.EnsureToolHeaders;
 var
   LHeaders: IMCPToolHeadersTransport;
 begin
+  // The older revisions have no Mcp-Param-* headers: nothing to learn the annotations for
+  if FLegacy then
+    Exit;
+
   LHeaders := ToolHeadersTransport;
   if not Assigned(LHeaders) or LHeaders.ToolHeadersKnown then
     Exit;
@@ -904,6 +1490,7 @@ var
   LCall: IJRPCCall;
   LError: Exception;
   LResponse: TJRPCResponse;
+  LTimeout: Cardinal;
 begin
   if not Assigned(FConnection) then
     Exit(FJRPC.ExecuteAsJSONValue(ARequest));
@@ -913,13 +1500,14 @@ begin
   // server would run the request to the end, for an answer that is dropped.
   LCall := FConnection.CallAsync(ARequest);
 
-  if FCallTimeout = 0 then
+  LTimeout := EffectiveTimeout;
+  if LTimeout = 0 then
     LCall.Wait
-  else if not LCall.Wait(FCallTimeout) then
+  else if not LCall.Wait(LTimeout) then
   begin
     LCall.Cancel;
-    NotifyCancelled(ARequest.Id, Format(SMCPClientCallTimedOut, [FCallTimeout]));
-    raise EJRPCClientError.CreateFmt(SJRPCConnectionTimeout, [FCallTimeout]);
+    NotifyCancelled(ARequest.Id, Format(SMCPClientCallTimedOut, [LTimeout]));
+    raise EJRPCClientError.CreateFmt(SJRPCConnectionTimeout, [LTimeout]);
   end;
 
   LError := LCall.TakeError;
@@ -1558,6 +2146,9 @@ var
   LParams: TSubscriptionsListenRequestParams;
   LReturned: Boolean;
 begin
+  if FLegacy then
+    raise EJRPCClientError.Create(SMCPListenLegacy);
+
   if Assigned(FConnection) then
     raise EJRPCClientError.Create(SMCPListenOverConnection);
 
@@ -1691,6 +2282,14 @@ var
 begin
   LType := AValue.GetValue('resultType');
   Result := Assigned(LType) and (LType.Value = 'input_required');
+end;
+
+{ EMCPHTTPStatusError }
+
+constructor EMCPHTTPStatusError.Create(AStatusCode: Integer; const AMessage: string);
+begin
+  inherited Create(AMessage);
+  FStatusCode := AStatusCode;
 end;
 
 { EMCPClientInputRequiredError }

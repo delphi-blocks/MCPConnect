@@ -233,6 +233,7 @@
         <DCCReference Include="MCPConnect.Tests.MCP.Middleware.Caching.pas"/>
         <DCCReference Include="MCPConnect.Tests.Types.RoundTrip.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.pas"/>
+        <DCCReference Include="MCPConnect.Tests.Client.Legacy.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

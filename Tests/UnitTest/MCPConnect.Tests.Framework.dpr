@@ -129,7 +129,8 @@ uses
   MCPConnect.Tests.Storage.Configuration in 'MCPConnect.Tests.Storage.Configuration.pas',
   MCPConnect.Tests.MCP.Middleware.Caching in 'MCPConnect.Tests.MCP.Middleware.Caching.pas',
   MCPConnect.Tests.Types.RoundTrip in 'MCPConnect.Tests.Types.RoundTrip.pas',
-  MCPConnect.Tests.Client in 'MCPConnect.Tests.Client.pas';
+  MCPConnect.Tests.Client in 'MCPConnect.Tests.Client.pas',
+  MCPConnect.Tests.Client.Legacy in 'MCPConnect.Tests.Client.Legacy.pas';
 
 var
   runner : ITestRunner;
@@ -141,6 +142,19 @@ begin
   if (ParamCount = 1) and SameText(ParamStr(1), '--stdio-server') then
   begin
     MCPConnect.Tests.Client.RunStdioServer;
+    Exit;
+  end;
+
+  // ... as a pre-2026 stdio server, which refuses or ignores server/discover ...
+  if (ParamCount = 1) and SameText(ParamStr(1), '--legacy-stdio-server') then
+  begin
+    MCPConnect.Tests.Client.Legacy.RunLegacyStdioServer(False);
+    Exit;
+  end;
+
+  if (ParamCount = 1) and SameText(ParamStr(1), '--legacy-stdio-silent') then
+  begin
+    MCPConnect.Tests.Client.Legacy.RunLegacyStdioServer(True);
     Exit;
   end;
 

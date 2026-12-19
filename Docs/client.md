@@ -7,7 +7,7 @@ Everything lives in three units under `Source/`:
 | Unit | What it holds |
 |---|---|
 | `MCPConnect.Client` | `TMCPClient`, the handler types, `IMCPSubscription`, `EMCPClientInputRequiredError`, `EMCPHTTPStatusError`, `TMCPClientErrors`, `IMCPLegacyTransport` |
-| `MCPConnect.Client.Transport.HTTP` | `TMCPHTTPTransport`: Streamable HTTP (POST + SSE), bearer token, `Mcp-Param-*` headers |
+| `MCPConnect.Client.Transport.HTTP` | `TMCPHTTPTransport`: Streamable HTTP (POST + SSE), bearer token, custom headers, `Mcp-Param-*` headers |
 | `MCPConnect.Client.Transport.Stdio` | `TMCPStdioTransport`: launches a server process and speaks to it over stdin/stdout (Windows) |
 
 The JSON-RPC half — the envelope, the streaming dispatch, the multiplexed connection — comes from `JRPC.Client` and `JRPC.Connection` in `Libs/JRPC/Source`.
@@ -84,6 +84,15 @@ end;
 ```
 
 `TMCPHTTPTransport` posts one request per call, with the Streamable HTTP headers (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` for `tools/call`, `resources/read` and `prompts/get`) and `Authorization: Bearer <token>` when a token is given. The answer is read as it arrives: an SSE body is dispatched event by event, so progress and log notifications reach the client while the call is still running; a plain JSON body is one frame at the end. `URL`, `Token` and `Timeout` are properties and can be changed later.
+
+Extra headers a server or a gateway in front of it asks for (an API key, a tenant, a tracing id) go in `Headers`, one `Name=Value` line each, and are sent on every request, notifications and legacy session requests included:
+
+```pascal
+LTransport.Headers.Add('X-Api-Key=abc123');
+LTransport.Headers.Add('X-Tenant=acme');
+```
+
+A header the transport sets itself (`Content-Type`, `Accept`, `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`, `Mcp-Session-Id`, the framing ones) cannot be replaced, a name must be a valid HTTP token, and a value must hold no line break: any of those raises `EJRPCClientError` before the request goes out. `Authorization` is allowed when `Token` is empty, for a scheme other than Bearer (`Authorization=Basic ...`). A listen transport built by `TransportFactory` needs its own `Headers`.
 
 An error status (300 or more) is never streamed: if its body is a JSON-RPC error (a `-32020` header mismatch, a `-32022` version refusal) it is raised as that error, otherwise as an HTTP status error.
 

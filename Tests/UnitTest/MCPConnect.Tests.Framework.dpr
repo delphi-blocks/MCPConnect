@@ -131,7 +131,8 @@ uses
   MCPConnect.Tests.Types.RoundTrip in 'MCPConnect.Tests.Types.RoundTrip.pas',
   MCPConnect.Tests.Client in 'MCPConnect.Tests.Client.pas',
   MCPConnect.Tests.Client.Legacy in 'MCPConnect.Tests.Client.Legacy.pas',
-  MCPConnect.Tests.Client.Stdio in 'MCPConnect.Tests.Client.Stdio.pas';
+  MCPConnect.Tests.Client.Stdio in 'MCPConnect.Tests.Client.Stdio.pas',
+  MCPConnect.Tests.Client.Headers in 'MCPConnect.Tests.Client.Headers.pas';
 
 var
   runner : ITestRunner;

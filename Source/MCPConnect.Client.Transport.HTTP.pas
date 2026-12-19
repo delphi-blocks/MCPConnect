@@ -39,6 +39,10 @@ const
 resourcestring
   SMCPHTTPTransportError = 'HTTP request to [%s] failed: %s';
   SMCPHTTPStatusError = 'HTTP %d from [%s]: %s';
+  SMCPHTTPHeaderName = 'Custom header [%s] is not a valid HTTP header name';
+  SMCPHTTPHeaderValue = 'Custom header [%s] has a line break or a control character in its value';
+  SMCPHTTPHeaderReserved = 'Custom header [%s] is set by the transport itself and cannot be replaced';
+  SMCPHTTPHeaderAuthorization = 'Custom header [Authorization] conflicts with Token: set one or the other';
 
 type
   /// <summary>
@@ -100,7 +104,10 @@ type
     FLegacyVersion: string;
     FSessionId: string;
     FPeerHandler: TMCPPeerRequestHandler;
+    FHeaders: TStrings;
 
+    procedure SetHeaders(const AValue: TStrings);
+    function BuildCustomHeaders: TNetHeaders;
     function BuildLegacyHeaders: TNetHeaders;
     function IsLegacy: Boolean;
     function PeerHandler: TMCPPeerRequestHandler;
@@ -205,8 +212,30 @@ type
     procedure SetPeerRequestHandler(const AHandler: TMCPPeerRequestHandler);
 
     property URL: string read FURL write FURL;
+
+    /// <summary>
+    ///   Sent as "Authorization: Bearer &lt;Token&gt;" on every request when not empty.
+    /// </summary>
     property Token: string read FToken write FToken;
+
     property Timeout: Cardinal read FTimeout write FTimeout;
+
+    /// <summary>
+    ///   Extra headers sent on every request, one "Name=Value" line each: an API key, a tenant,
+    ///   a tracing header, what a gateway in front of the server asks for.
+    /// </summary>
+    /// <remarks>
+    ///   Checked on every request, which raises EJRPCClientError for a name that is not an HTTP
+    ///   token, a value with a line break or a control character, or a header the transport sets
+    ///   itself: Content-Type, Accept, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Mcp-Param-*,
+    ///   Mcp-Session-Id and the ones that frame the message. Authorization is allowed when Token
+    ///   is empty, for a scheme other than Bearer. Blank lines are skipped.
+    ///
+    ///   Read at the start of every request: change it between calls, not during one. A
+    ///   subscription opened on a transport of its own (TMCPClient.TransportFactory) needs the
+    ///   headers set there too.
+    /// </remarks>
+    property Headers: TStrings read FHeaders write SetHeaders;
   end;
 
 implementation
@@ -636,10 +665,12 @@ begin
   FToolHeadersLock := TCriticalSection.Create;
   FRequestLock := TCriticalSection.Create;
   FLegacyLock := TCriticalSection.Create;
+  FHeaders := TStringList.Create;
 end;
 
 destructor TMCPHTTPTransport.Destroy;
 begin
+  FHeaders.Free;
   FPeerHandler := nil;
   FLegacyLock.Free;
   FRequest := nil;
@@ -1032,6 +1063,52 @@ begin
   end;
 end;
 
+procedure TMCPHTTPTransport.SetHeaders(const AValue: TStrings);
+begin
+  FHeaders.Assign(AValue);
+end;
+
+function TMCPHTTPTransport.BuildCustomHeaders: TNetHeaders;
+const
+  RESERVED: array[0..10] of string = ('Content-Type', 'Content-Length', 'Content-Encoding', 'Transfer-Encoding',
+    'Connection', 'Host', 'Accept', 'MCP-Protocol-Version', 'Mcp-Method', 'Mcp-Name', MCP_HEADER_SESSION_ID);
+var
+  LIndex: Integer;
+  LName, LValue, LReserved: string;
+  LChar: Char;
+begin
+  Result := [];
+  for LIndex := 0 to FHeaders.Count - 1 do
+  begin
+    if FHeaders[LIndex].Trim = '' then
+      Continue;
+
+    LName := FHeaders.Names[LIndex].Trim;
+    LValue := FHeaders.ValueFromIndex[LIndex].Trim;
+
+    // A token, so no separator, blank or line break can smuggle a second header in
+    if not IsValidHeaderParamName(LName) then
+      raise EJRPCClientError.CreateFmt(SMCPHTTPHeaderName, [FHeaders[LIndex]]);
+
+    // RFC 9110 field values: visible characters, blanks and tabs
+    for LChar in LValue do
+      if (LChar < ' ') and (LChar <> #9) or (LChar = #127) then
+        raise EJRPCClientError.CreateFmt(SMCPHTTPHeaderValue, [LName]);
+
+    // What the protocol and the framing depend on stays the transport's
+    for LReserved in RESERVED do
+      if SameText(LName, LReserved) then
+        raise EJRPCClientError.CreateFmt(SMCPHTTPHeaderReserved, [LName]);
+    if LName.StartsWith(MCP_HEADER_PARAM_PREFIX, True) then
+      raise EJRPCClientError.CreateFmt(SMCPHTTPHeaderReserved, [LName]);
+
+    if SameText(LName, 'Authorization') and (FToken <> '') then
+      raise EJRPCClientError.Create(SMCPHTTPHeaderAuthorization);
+
+    Result := Result + [TNameValuePair.Create(LName, LValue)];
+  end;
+end;
+
 function TMCPHTTPTransport.BuildLegacyHeaders: TNetHeaders;
 var
   LVersion, LSession: string;
@@ -1059,6 +1136,8 @@ begin
 
   if FToken <> '' then
     Result := Result + [TNameValuePair.Create('Authorization', 'Bearer ' + FToken)];
+
+  Result := Result + BuildCustomHeaders;
 end;
 
 class function TMCPHTTPTransport.IsPeerRequest(const AJSON: string): Boolean;
@@ -1148,6 +1227,8 @@ begin
 
   if FToken <> '' then
     Result := Result + [TNameValuePair.Create('Authorization', 'Bearer ' + FToken)];
+
+  Result := Result + BuildCustomHeaders;
 end;
 
 procedure TMCPHTTPTransport.SendAndReceiveFrames(const ARequest: string; const AOnFrame: TJRPCFrameProc);

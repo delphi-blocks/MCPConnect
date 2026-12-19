@@ -107,7 +107,31 @@ begin
 end;
 ```
 
-`TMCPStdioTransport` starts the server as a child process, one UTF-8 JSON message per line. An optional second argument sets the child's working directory. Details worth knowing:
+`TMCPStdioTransport` starts the server as a child process, one UTF-8 JSON message per line. An optional second argument sets the child's working directory.
+
+Most servers are configured as a command, a list of arguments and some environment variables, the shape of every MCP client config. The second constructor takes exactly that:
+
+```pascal
+var
+  LEnv: TStringList;
+begin
+  LEnv := TStringList.Create;
+  try
+    LEnv.Add('GITHUB_PERSONAL_ACCESS_TOKEN=ghp_...');   // NAME=value sets, a bare NAME removes
+    LTransport := TMCPStdioTransport.Create('npx',
+      ['-y', '@modelcontextprotocol/server-github'], LEnv, 'C:\Work');
+  finally
+    LEnv.Free;   // copied into the child's environment block
+  end;
+end;
+```
+
+- **Arguments** are quoted for you, one argument each, whatever spaces, quotes or backslashes they hold (`TMCPStdioTransport.QuoteArgument`, the C runtime rules).
+- **The environment** is this process's own with `AEnv` laid over it; names are case-insensitive, as on Windows. Without `AEnv` the child inherits everything as it is. The values never appear on the command line.
+- **Batch launchers** — `npx`, `uvx`, any `.cmd` or `.bat`, or a name with no extension that resolves to no `.exe` but to one of those — run through `cmd /d /s /c`, since `CreateProcess` cannot start them. Their arguments are quoted for `cmd` (`QuoteBatchArgument`): `%` is never expanded, and `& | < > ( ) ^` stay literal. Two things are refused with `EArgumentException` rather than passed on wrong: a line break, and a backslash right before a double quote, which C runtimes read back differently once it has gone through `cmd`.
+- The name is resolved with this process's `PATH`, not the one `AEnv` may give the child. `BuildCommandLine` shows the command line that will run.
+
+Details worth knowing:
 
 - The child runs in a **job object** of its own, so whatever it starts (the real server behind `cmd /c` or `npx`) goes with it. Closing the transport closes the child's stdin, waits `CloseTimeout` ms (default 5000) for it to exit, then terminates the whole tree. The job is kill-on-close, so the tree dies even if your process crashes.
 - The child's **stderr is drained and discarded** — stdout is the protocol channel, and a full stderr pipe would block the child.

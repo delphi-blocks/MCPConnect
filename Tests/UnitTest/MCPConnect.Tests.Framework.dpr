@@ -130,7 +130,8 @@ uses
   MCPConnect.Tests.MCP.Middleware.Caching in 'MCPConnect.Tests.MCP.Middleware.Caching.pas',
   MCPConnect.Tests.Types.RoundTrip in 'MCPConnect.Tests.Types.RoundTrip.pas',
   MCPConnect.Tests.Client in 'MCPConnect.Tests.Client.pas',
-  MCPConnect.Tests.Client.Legacy in 'MCPConnect.Tests.Client.Legacy.pas';
+  MCPConnect.Tests.Client.Legacy in 'MCPConnect.Tests.Client.Legacy.pas',
+  MCPConnect.Tests.Client.Stdio in 'MCPConnect.Tests.Client.Stdio.pas';
 
 var
   runner : ITestRunner;
@@ -142,6 +143,13 @@ begin
   if (ParamCount = 1) and SameText(ParamStr(1), '--stdio-server') then
   begin
     MCPConnect.Tests.Client.RunStdioServer;
+    Exit;
+  end;
+
+  // ... as a child that reports the arguments and environment it was started with ...
+  if (ParamCount >= 1) and SameText(ParamStr(1), '--print-args') then
+  begin
+    MCPConnect.Tests.Client.Stdio.RunPrintArgs;
     Exit;
   end;
 

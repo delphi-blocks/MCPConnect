@@ -29,6 +29,10 @@ resourcestring
   SMCPStdioStartFailed = 'Could not start the stdio server [%s]: Windows error %d';
   SMCPStdioWriteFailed = 'Could not write to the stdio server: Windows error %d';
   SMCPStdioClosed = 'The stdio transport is closed';
+  SMCPStdioBatchArgument = 'An argument for the batch file [%s] contains a line break or a NUL, which cmd cannot pass on';
+  SMCPStdioBatchBackslashQuote = 'An argument for the batch file [%s] has a backslash right before a double quote, ' +
+    'which C runtimes read back differently once it has gone through cmd';
+  SMCPStdioBatchPath = 'The batch file path [%s] contains a double quote';
 
 type
   /// <summary>
@@ -70,6 +74,7 @@ type
     FClosed: Boolean;
     FCloseTimeout: Cardinal;
 
+    procedure Launch(const ACommandLine, AWorkingDir, AEnvironment: string);
     function CreateKillOnCloseJob: THandle;
     procedure JoinStderrThread;
 
@@ -86,8 +91,71 @@ type
     ///   executable path when it contains spaces.
     /// </remarks>
     constructor Create(const ACommandLine: string;
-      const AWorkingDir: string = '');
+      const AWorkingDir: string = ''); overload;
+
+    /// <summary>
+    ///   Starts ACommand with AArgs, each passed to the child as one argument however it is
+    ///   written, and AEnv laid over the inherited environment.
+    /// </summary>
+    /// <param name="ACommand">
+    ///   The program: a path, or a name looked up as CreateProcess does. A batch file - a .cmd or
+    ///   .bat, or a name that only resolves to one, such as "npx" or "uvx" - runs through
+    ///   "cmd /c", since CreateProcess cannot start one by itself.
+    /// </param>
+    /// <param name="AArgs">
+    ///   The arguments, unquoted: BuildCommandLine quotes them.
+    /// </param>
+    /// <param name="AEnv">
+    ///   "NAME=value" lines that set or replace a variable in the child, and "NAME" lines that
+    ///   remove one. Nil or empty: the child inherits this process's environment as it is.
+    /// </param>
+    /// <param name="AWorkingDir">
+    ///   The child's working directory, when given.
+    /// </param>
+    /// <remarks>
+    ///   A name without an extension is resolved before the child starts, with this process's
+    ///   PATH, not the one AEnv may give the child.
+    /// </remarks>
+    constructor Create(const ACommand: string; const AArgs: array of string; AEnv: TStrings = nil;
+      const AWorkingDir: string = ''); overload;
     destructor Destroy; override;
+
+    /// <summary>
+    ///   One argument quoted so that the C runtime (CommandLineToArgvW and the MSVC rules every
+    ///   ordinary Windows program parses its command line with) reads it back unchanged.
+    /// </summary>
+    class function QuoteArgument(const AArg: string): string; static;
+
+    /// <summary>
+    ///   One argument quoted for a batch file run through "cmd /c": always quoted, embedded
+    ///   quotes doubled, and "%" written so that cmd does not expand a variable out of it.
+    /// </summary>
+    /// <remarks>
+    ///   Raises EArgumentException for a line break or a NUL, which no quoting gets through cmd, and
+    ///   for a backslash right before a double quote: through cmd the quote has to be doubled, and
+    ///   after a backslash run the older C runtimes (msvcrt) and the newer one (UCRT) read a doubled
+    ///   quote differently.
+    /// </remarks>
+    class function QuoteBatchArgument(const AArg: string): string; static;
+
+    /// <summary>
+    ///   The full command line Create gives CreateProcess for ACommand and AArgs, the "cmd /c"
+    ///   wrapper included when ACommand is, or resolves to, a batch file.
+    /// </summary>
+    class function BuildCommandLine(const ACommand: string; const AArgs: array of string): string; static;
+
+    /// <summary>
+    ///   The batch file ACommand stands for, or an empty string when it is not one: a .cmd or
+    ///   .bat path, or a name with no extension that resolves to no .exe but to a .cmd or .bat.
+    /// </summary>
+    class function ResolveBatchFile(const ACommand: string): string; static;
+
+    /// <summary>
+    ///   This process's environment with AEnv laid over it, as the Unicode block CreateProcess
+    ///   takes: "NAME=value" entries sorted by name, each ending in a NUL, then one more NUL.
+    ///   Empty when AEnv is nil or empty.
+    /// </summary>
+    class function BuildEnvironment(AEnv: TStrings): string; static;
 
     /// <summary>
     ///   Blocks until the next line arrives and returns it decoded as UTF-8.
@@ -164,6 +232,19 @@ end;
 
 constructor TMCPStdioTransport.Create(const ACommandLine: string;
   const AWorkingDir: string);
+begin
+  inherited Create;
+  Launch(ACommandLine, AWorkingDir, '');
+end;
+
+constructor TMCPStdioTransport.Create(const ACommand: string; const AArgs: array of string; AEnv: TStrings;
+  const AWorkingDir: string);
+begin
+  inherited Create;
+  Launch(BuildCommandLine(ACommand, AArgs), AWorkingDir, BuildEnvironment(AEnv));
+end;
+
+procedure TMCPStdioTransport.Launch(const ACommandLine, AWorkingDir, AEnvironment: string);
 var
   LSecurity: TSecurityAttributes;
   LStdinRead, LStdinWrite: THandle;
@@ -173,10 +254,10 @@ var
   LProcess: TProcessInformation;
   LCommandLine, LWorkingDir: string;
   LCurrentDir: PChar;
+  LEnvironment: Pointer;
+  LFlags: Cardinal;
   LError: Cardinal;
 begin
-  inherited Create;
-
   FSendLock := TCriticalSection.Create;
   FProcess := 0;
   FJob := 0;
@@ -233,10 +314,20 @@ begin
   else
     LCurrentDir := PChar(LWorkingDir);
 
+  // No block: the child inherits this process's environment
+  LFlags := CREATE_NO_WINDOW or CREATE_SUSPENDED;
+  if AEnvironment = '' then
+    LEnvironment := nil
+  else
+  begin
+    LEnvironment := PChar(AEnvironment);
+    LFlags := LFlags or CREATE_UNICODE_ENVIRONMENT;
+  end;
+
   // Created suspended: the child is put in the job before it runs a single
   // instruction, so nothing it starts can be born outside it.
   if not CreateProcessW(nil, PChar(LCommandLine), nil, nil, True,
-    CREATE_NO_WINDOW or CREATE_SUSPENDED, nil, LCurrentDir, LStartup, LProcess) then
+    LFlags, LEnvironment, LCurrentDir, LStartup, LProcess) then
   begin
     LError := GetLastError;
 
@@ -274,6 +365,221 @@ begin
   FStderr := LStderrRead;
 
   StartDrainStderr;
+end;
+
+class function TMCPStdioTransport.QuoteArgument(const AArg: string): string;
+var
+  LIndex, LSlashes: Integer;
+begin
+  if (AArg <> '') and (AArg.IndexOfAny([' ', #9, #10, #11, '"']) < 0) then
+    Exit(AArg);
+
+  // Backslashes are literal unless they come before a quote, the closing one included: there
+  // each one is doubled, and an embedded quote gets one more to escape it.
+  Result := '"';
+  LIndex := 1;
+  while True do
+  begin
+    LSlashes := 0;
+    while (LIndex <= Length(AArg)) and (AArg[LIndex] = '\') do
+    begin
+      Inc(LSlashes);
+      Inc(LIndex);
+    end;
+
+    if LIndex > Length(AArg) then
+    begin
+      Result := Result + StringOfChar('\', LSlashes * 2);
+      Break;
+    end;
+
+    if AArg[LIndex] = '"' then
+      Result := Result + StringOfChar('\', LSlashes * 2 + 1) + '"'
+    else
+      Result := Result + StringOfChar('\', LSlashes) + AArg[LIndex];
+    Inc(LIndex);
+  end;
+  Result := Result + '"';
+end;
+
+class function TMCPStdioTransport.QuoteBatchArgument(const AArg: string): string;
+var
+  LChar: Char;
+  LSlashes: Integer;
+begin
+  if AArg.IndexOfAny([#0, #10, #13]) >= 0 then
+    raise EArgumentException.CreateFmt(SMCPStdioBatchArgument, [AArg]);
+
+  // Inside quotes cmd leaves & | < > ( ) ^ alone. What it still reads is "%" - "%cd:~,%" expands
+  // to nothing, so "%%cd:~,%" leaves one literal "%" - and a quote, doubled here so it does not end
+  // the quoted run. The program behind the batch file then parses the argument with the C
+  // runtime rules, which the trailing backslash doubling is for, as in QuoteArgument.
+  Result := '"';
+  LSlashes := 0;
+  for LChar in AArg do
+  begin
+    if LChar = '\' then
+    begin
+      Inc(LSlashes);
+      Result := Result + LChar;
+      Continue;
+    end;
+
+    if LChar = '"' then
+    begin
+      if LSlashes > 0 then
+        raise EArgumentException.CreateFmt(SMCPStdioBatchBackslashQuote, [AArg]);
+      Result := Result + '""';
+    end
+    else if LChar = '%' then
+      Result := Result + '%%cd:~,%'
+    else
+      Result := Result + LChar;
+    LSlashes := 0;
+  end;
+  Result := Result + StringOfChar('\', LSlashes) + '"';
+end;
+
+function SearchFor(const AName, AExtension: string; out APath: string): Boolean;
+var
+  LBuffer: array[0..MAX_PATH] of Char;
+  LFilePart: PChar;
+  LLength: Cardinal;
+begin
+  LLength := SearchPath(nil, PChar(AName), PChar(AExtension), Length(LBuffer), LBuffer, LFilePart);
+  Result := (LLength > 0) and (LLength < Cardinal(Length(LBuffer)));
+  if Result then
+    APath := LBuffer
+  else
+    APath := '';
+end;
+
+class function TMCPStdioTransport.ResolveBatchFile(const ACommand: string): string;
+var
+  LExtension, LFound: string;
+begin
+  Result := '';
+  LExtension := ExtractFileExt(ACommand);
+
+  if SameText(LExtension, '.cmd') or SameText(LExtension, '.bat') then
+    Exit(ACommand);
+  if LExtension <> '' then
+    Exit;
+
+  // A program wins over a batch file of the same name, as it does when cmd looks a name up
+  if SearchFor(ACommand, '.exe', LFound) or SearchFor(ACommand, '.com', LFound) then
+    Exit;
+
+  if SearchFor(ACommand, '.cmd', LFound) or SearchFor(ACommand, '.bat', LFound) then
+    Result := LFound;
+end;
+
+class function TMCPStdioTransport.BuildCommandLine(const ACommand: string; const AArgs: array of string): string;
+var
+  LBatch, LShell: string;
+  LArg: string;
+begin
+  LBatch := ResolveBatchFile(ACommand);
+  if LBatch = '' then
+  begin
+    Result := QuoteArgument(ACommand);
+    for LArg in AArgs do
+      Result := Result + ' ' + QuoteArgument(LArg);
+    Exit;
+  end;
+
+  if LBatch.Contains('"') then
+    raise EArgumentException.CreateFmt(SMCPStdioBatchPath, [LBatch]);
+
+  // /d: no AutoRun commands from the registry; /s with the whole command in one pair of quotes:
+  // cmd drops exactly those two and runs the rest as written.
+  LShell := GetEnvironmentVariable('ComSpec');
+  if LShell = '' then
+    LShell := 'cmd.exe';
+
+  Result := '"' + LBatch.Replace('%', '%%cd:~,%') + '"';
+  for LArg in AArgs do
+    Result := Result + ' ' + QuoteBatchArgument(LArg);
+  Result := QuoteArgument(LShell) + ' /d /s /c "' + Result + '"';
+end;
+
+function EnvironmentName(const AEntry: string): string;
+var
+  LPos: Integer;
+begin
+  // Skip the first character: the per-drive entries ("=C:=C:\Work") are named "=C:"
+  LPos := Pos('=', AEntry, 2);
+  if LPos = 0 then
+    Result := AEntry
+  else
+    Result := Copy(AEntry, 1, LPos - 1);
+end;
+
+function CompareEnvironmentEntries(AList: TStringList; AIndex1, AIndex2: Integer): Integer;
+begin
+  // Ordinal on the upper-cased names, the order Windows keeps its own block in
+  Result := CompareStr(AnsiUpperCase(EnvironmentName(AList[AIndex1])),
+    AnsiUpperCase(EnvironmentName(AList[AIndex2])));
+end;
+
+class function TMCPStdioTransport.BuildEnvironment(AEnv: TStrings): string;
+var
+  LBlock, LCursor: PChar;
+  LEntries: TStringList;
+  LLine, LName: string;
+  LIndex: Integer;
+  LFound: Boolean;
+begin
+  Result := '';
+  if not Assigned(AEnv) or (AEnv.Count = 0) then
+    Exit;
+
+  LEntries := TStringList.Create;
+  try
+    LBlock := GetEnvironmentStrings;
+    if Assigned(LBlock) then
+    try
+      LCursor := LBlock;
+      while LCursor^ <> #0 do
+      begin
+        LEntries.Add(LCursor);
+        Inc(LCursor, StrLen(LCursor) + 1);
+      end;
+    finally
+      FreeEnvironmentStrings(LBlock);
+    end;
+
+    for LLine in AEnv do
+    begin
+      if LLine.Trim = '' then
+        Continue;
+
+      LName := EnvironmentName(LLine);
+      // Names are case-insensitive: one entry per name, the override replacing the inherited one
+      LFound := False;
+      for LIndex := LEntries.Count - 1 downto 0 do
+        if SameText(EnvironmentName(LEntries[LIndex]), LName) then
+        begin
+          LFound := True;
+          if LName = LLine then
+            LEntries.Delete(LIndex)
+          else
+            LEntries[LIndex] := LLine;
+        end;
+
+      // A bare "NAME" removes; one the parent does not have is nothing to remove
+      if not LFound and (LName <> LLine) then
+        LEntries.Add(LLine);
+    end;
+
+    LEntries.CustomSort(CompareEnvironmentEntries);
+
+    for LLine in LEntries do
+      Result := Result + LLine + #0;
+    Result := Result + #0;
+  finally
+    LEntries.Free;
+  end;
 end;
 
 destructor TMCPStdioTransport.Destroy;

@@ -236,6 +236,7 @@
         <DCCReference Include="MCPConnect.Tests.Client.Legacy.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.Stdio.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.Headers.pas"/>
+        <DCCReference Include="MCPConnect.Tests.Client.Cancel.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

@@ -117,6 +117,7 @@ resourcestring
   SMCPClientLegacyVersion = 'The server answered initialize with protocol version [%s], which this client does not speak';
   SMCPClientPeerMethodUnknown = 'The client does not answer [%s]';
   SMCPClientPeerNoHandler = 'The client has no handler for [%s]';
+  SMCPClientCancelled = 'The call was cancelled by the client';
 
 type
   /// <summary>
@@ -147,6 +148,11 @@ type
   ///   detection can tell a server that does not know the request (400, 404, 405) from one that
   ///   refuses the caller (401, 403).
   /// </remarks>
+  /// <summary>
+  ///   Raised by a call that TMCPClient.Cancel stopped before its answer arrived.
+  /// </summary>
+  EMCPClientCancelledError = class(EJRPCClientError);
+
   EMCPHTTPStatusError = class(EJRPCClientError)
   private
     FStatusCode: Integer;
@@ -381,6 +387,23 @@ type
     FProbing: Boolean;
     FProbeTimeout: Cardinal;
 
+  private type
+    TInFlightCall = record
+      Ticket: Int64;
+      Id: TJRPCID;
+      Call: IJRPCCall;
+    end;
+  private
+    FInFlightLock: TCriticalSection;
+    FInFlight: TList<TInFlightCall>;
+    FNextTicket: Int64;
+    FCancelGeneration: Integer;
+
+    function TrackCall(const AId: TJRPCID; const ACall: IJRPCCall; out AGeneration: Integer): Int64;
+    procedure UntrackCall(ATicket: Int64);
+    function CancelledSince(AGeneration: Integer): Boolean;
+    function CreateCancelledNotification(const AId: TJRPCID; const AReason: string): TJRPCNotification;
+
     procedure InitState;
     procedure ConnectModern;
     procedure ConnectLegacy;
@@ -458,6 +481,22 @@ type
     ///   Calling Connect again starts over: a legacy session in progress is ended first.
     /// </remarks>
     procedure Connect;
+
+    /// <summary>
+    ///   Stops every call of this client still waiting for its answer. Each one raises
+    ///   EMCPClientCancelledError in its own thread. Callable from any thread, and returns at once.
+    /// </summary>
+    /// <remarks>
+    ///   Over stdio the server is told with notifications/cancelled, so it stops working on the
+    ///   request. Over HTTP the answer stream is closed, which is how 2026-07-28 cancels; a legacy
+    ///   session is also sent notifications/cancelled, from a thread of its own.
+    ///
+    ///   A call whose answer has already arrived returns it. So does an HTTP call whose request
+    ///   had not left yet when Cancel ran, once the server answers. A handler running inside the
+    ///   call (OnElicitation waiting for the user, say) is not interrupted: the call stops once it
+    ///   returns. Subscriptions are closed through IMCPSubscription, not here.
+    /// </remarks>
+    procedure Cancel;
 
     /// <summary>
     ///   The whole tools/list, following nextCursor until the list ends.
@@ -779,6 +818,8 @@ begin
   FListenTimeout := 10000;
   FProtocol := TMCPClientProtocol.Auto;
   FProbeTimeout := MCP_CLIENT_PROBE_TIMEOUT;
+  FInFlightLock := TCriticalSection.Create;
+  FInFlight := TList<TInFlightCall>.Create;
 end;
 
 constructor TMCPClient.Create(const ATransport: IJRPCStreamingTransport);
@@ -830,6 +871,8 @@ begin
   LLegacy := nil;
 
   FConnection.Free;
+  FInFlight.Free;
+  FInFlightLock.Free;
   FJRPC.Free;
   FCapabilities.Free;
   FServerInfo.Free;
@@ -1477,6 +1520,9 @@ begin
   try
     ListTools.Free;
   except
+    // A cancel is for the whole call, not only this preliminary listing
+    on EMCPClientCancelledError do
+      raise;
     on EJRPCException do
       // The call goes ahead without the headers. A server that requires them
       // refuses it with a HeaderMismatch of its own, which says more than a
@@ -1491,28 +1537,60 @@ var
   LError: Exception;
   LResponse: TJRPCResponse;
   LTimeout: Cardinal;
+  LTicket: Int64;
+  LGeneration: Integer;
 begin
   if not Assigned(FConnection) then
-    Exit(FJRPC.ExecuteAsJSONValue(ARequest));
+  begin
+    // The id the JRPC client would give it, given now: Cancel may have to name the request
+    if ARequest.Id.IsNull then
+      ARequest.Id := TJRPCClient.NewId;
+    LTicket := TrackCall(ARequest.Id, nil, LGeneration);
+    try
+      try
+        Exit(FJRPC.ExecuteAsJSONValue(ARequest));
+      except
+        // What an aborted stream leaves behind - a read cut short, no reply - is the cancel
+        if CancelledSince(LGeneration) then
+          raise EMCPClientCancelledError.Create(SMCPClientCancelled);
+        raise;
+      end;
+    finally
+      UntrackCall(LTicket);
+    end;
+  end;
 
   // TJRPCConnection.Call, with one step it cannot take: on a timeout the
   // server is told. Giving up locally only stops this side waiting - the
   // server would run the request to the end, for an answer that is dropped.
   LCall := FConnection.CallAsync(ARequest);
 
-  LTimeout := EffectiveTimeout;
-  if LTimeout = 0 then
-    LCall.Wait
-  else if not LCall.Wait(LTimeout) then
-  begin
-    LCall.Cancel;
-    NotifyCancelled(ARequest.Id, Format(SMCPClientCallTimedOut, [LTimeout]));
-    raise EJRPCClientError.CreateFmt(SJRPCConnectionTimeout, [LTimeout]);
+  LTicket := TrackCall(ARequest.Id, LCall, LGeneration);
+  try
+    LTimeout := EffectiveTimeout;
+    if LTimeout = 0 then
+      LCall.Wait
+    else if not LCall.Wait(LTimeout) then
+    begin
+      LCall.Cancel;
+      NotifyCancelled(ARequest.Id, Format(SMCPClientCallTimedOut, [LTimeout]));
+      raise EJRPCClientError.CreateFmt(SJRPCConnectionTimeout, [LTimeout]);
+    end;
+  finally
+    UntrackCall(LTicket);
   end;
 
   LError := LCall.TakeError;
   if Assigned(LError) then
+  begin
+    // Cancel completed the call with an error of the connection's own: the caller sees why
+    if CancelledSince(LGeneration) then
+    begin
+      LError.Free;
+      raise EMCPClientCancelledError.Create(SMCPClientCancelled);
+    end;
     raise LError;
+  end;
 
   LResponse := LCall.TakeResponse;
   if not Assigned(LResponse) then
@@ -1525,14 +1603,130 @@ begin
   end;
 end;
 
+function TMCPClient.CreateCancelledNotification(const AId: TJRPCID; const AReason: string): TJRPCNotification;
+begin
+  if AId.IsString then
+    Result := TMCPNotification.Cancelled(AId.AsString, AReason)
+  else
+    Result := TMCPNotification.Cancelled(StrToInt64(AId.AsString), AReason);
+end;
+
+function TMCPClient.TrackCall(const AId: TJRPCID; const ACall: IJRPCCall; out AGeneration: Integer): Int64;
+var
+  LEntry: TInFlightCall;
+begin
+  FInFlightLock.Enter;
+  try
+    Inc(FNextTicket);
+    LEntry.Ticket := FNextTicket;
+    LEntry.Id := AId;
+    LEntry.Call := ACall;
+    FInFlight.Add(LEntry);
+    // A Cancel from now on is one this call has to answer to
+    AGeneration := FCancelGeneration;
+    Result := LEntry.Ticket;
+  finally
+    FInFlightLock.Leave;
+  end;
+end;
+
+procedure TMCPClient.UntrackCall(ATicket: Int64);
+var
+  LIndex: Integer;
+begin
+  FInFlightLock.Enter;
+  try
+    for LIndex := FInFlight.Count - 1 downto 0 do
+      if FInFlight[LIndex].Ticket = ATicket then
+      begin
+        FInFlight.Delete(LIndex);
+        Break;
+      end;
+  finally
+    FInFlightLock.Leave;
+  end;
+end;
+
+function TMCPClient.CancelledSince(AGeneration: Integer): Boolean;
+begin
+  FInFlightLock.Enter;
+  try
+    Result := FCancelGeneration <> AGeneration;
+  finally
+    FInFlightLock.Leave;
+  end;
+end;
+
+procedure SendInBackground(const ATransport: IJRPCClientTransport; const AMessage: string);
+begin
+  // Its own thread: Cancel must not wait on a POST. The interface keeps the transport alive.
+  TThread.CreateAnonymousThread(
+    procedure
+    begin
+      try
+        ATransport.Send(AMessage);
+      except
+        // Best effort: the stream is already closed, which is what cancels the call
+      end;
+    end).Start;
+end;
+
+procedure TMCPClient.Cancel;
+var
+  LCalls: TArray<TInFlightCall>;
+  LEntry: TInFlightCall;
+  LAbort: IJRPCAbortableTransport;
+  LTransport: IJRPCClientTransport;
+  LNotification: TJRPCNotification;
+  LHTTP: Boolean;
+begin
+  FInFlightLock.Enter;
+  try
+    Inc(FCancelGeneration);
+    LCalls := FInFlight.ToArray;
+  finally
+    FInFlightLock.Leave;
+  end;
+
+  LHTTP := False;
+  for LEntry in LCalls do
+  begin
+    if Assigned(LEntry.Call) then
+    begin
+      // The waiting thread wakes with the call completed; the server stops working on it
+      LEntry.Call.Cancel;
+      NotifyCancelled(LEntry.Id, SMCPClientCancelled);
+    end
+    else
+      LHTTP := True;
+  end;
+
+  if not LHTTP or not Assigned(FJRPC) then
+    Exit;
+
+  // Closing the answer stream is the cancellation for 2026-07-28
+  if Supports(FJRPC.Transport, IJRPCAbortableTransport, LAbort) then
+    LAbort.Abort;
+
+  // A pre-2026 server ties notifications/cancelled to the request through the session
+  if FLegacy and Supports(FJRPC.Transport, IJRPCClientTransport, LTransport) then
+    for LEntry in LCalls do
+      if not Assigned(LEntry.Call) then
+      begin
+        LNotification := CreateCancelledNotification(LEntry.Id, SMCPClientCancelled);
+        try
+          SendInBackground(LTransport, LNotification.ToJson);
+        finally
+          LNotification.Free;
+        end;
+      end;
+end;
+
 procedure TMCPClient.NotifyCancelled(const AId: TJRPCID; const AReason: string);
 var
   LNotification: TJRPCNotification;
 begin
-  if AId.IsString then
-    LNotification := TMCPNotification.Cancelled(AId.AsString, AReason)
-  else
-    LNotification := TMCPNotification.Cancelled(StrToInt64(AId.AsString), AReason);
+  LNotification := CreateCancelledNotification(AId, AReason);
 
   try
     try
@@ -1586,6 +1780,8 @@ function TMCPClient.ExecuteAs<T>(const AMethod: string; AParams: TRequestMetaPar
 var
   LRequest: TJRPCRequest;
   LValue: TJSONValue;
+  LTicket: Int64;
+  LGeneration: Integer;
 begin
   LRequest := BuildRequest(AMethod, AParams);
   try
@@ -1599,7 +1795,22 @@ begin
       end;
     end
     else
-      Result := FJRPC.ExecuteAs<T>(LRequest);
+    begin
+      if LRequest.Id.IsNull then
+        LRequest.Id := TJRPCClient.NewId;
+      LTicket := TrackCall(LRequest.Id, nil, LGeneration);
+      try
+        try
+          Result := FJRPC.ExecuteAs<T>(LRequest);
+        except
+          if CancelledSince(LGeneration) then
+            raise EMCPClientCancelledError.Create(SMCPClientCancelled);
+          raise;
+        end;
+      finally
+        UntrackCall(LTicket);
+      end;
+    end;
   finally
     LRequest.Free;
   end;

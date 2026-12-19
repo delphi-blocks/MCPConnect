@@ -60,11 +60,13 @@ type
     FInitializeParams: string;
     FAnswer: string;
     FAnswered: TEvent;
+    FSlowRelease: TEvent;
     procedure Command(AContext: TIdContext; ARequestInfo: TIdHTTPRequestInfo;
       AResponseInfo: TIdHTTPResponseInfo);
     procedure AddLog(const ALine: string);
     procedure AnswerJSON(AResponseInfo: TIdHTTPResponseInfo; const AId, AResult: string);
     procedure AnswerAsk(AContext: TIdContext; AResponseInfo: TIdHTTPResponseInfo; const AId: string);
+    procedure AnswerSlow(AContext: TIdContext; AResponseInfo: TIdHTTPResponseInfo; const AId: string);
   public
     constructor Create;
     destructor Destroy; override;
@@ -491,6 +493,7 @@ begin
   FLock := TCriticalSection.Create;
   FLog := TStringList.Create;
   FAnswered := TEvent.Create(nil, False, False, '');
+  FSlowRelease := TEvent.Create(nil, True, False, '');
 
   FServer := TIdHTTPServer.Create(nil);
   FServer.OnCommandGet := Command;
@@ -505,9 +508,11 @@ destructor TLegacyHTTPServer.Destroy;
 begin
   // A held answer stream is let go, or deactivating would wait for it
   FAnswered.SetEvent;
+  FSlowRelease.SetEvent;
   FServer.Active := False;
   FServer.Free;
   FAnswered.Free;
+  FSlowRelease.Free;
   FLog.Free;
   FLock.Free;
   inherited;
@@ -592,6 +597,22 @@ begin
     LAnswer := 'timeout';
 
   WriteEvent(Format('{"jsonrpc":"2.0","id":%s,"result":%s}', [AId, TextResult('answer=' + LAnswer)]));
+end;
+
+procedure TLegacyHTTPServer.AnswerSlow(AContext: TIdContext; AResponseInfo: TIdHTTPResponseInfo;
+  const AId: string);
+begin
+  // An answer stream that stays open, with nothing on it, until the server goes
+  AResponseInfo.ResponseNo := 200;
+  AResponseInfo.ContentType := 'text/event-stream';
+  AResponseInfo.CacheControl := 'no-cache';
+  AResponseInfo.CloseConnection := True;
+  AResponseInfo.ContentLength := -2;
+  AResponseInfo.WriteHeader;
+
+  FSlowRelease.WaitFor(10000);
+  AContext.Connection.IOHandler.Write('event: message'#10'data: ' +
+    Format('{"jsonrpc":"2.0","id":%s,"result":%s}', [AId, TextResult('slow done')]) + #10#10, IndyTextEncoding_UTF8);
 end;
 
 procedure TLegacyHTTPServer.Command(AContext: TIdContext; ARequestInfo: TIdHTTPRequestInfo;
@@ -700,6 +721,8 @@ begin
       AnswerJSON(AResponseInfo, LId, LEGACY_TOOLS)
     else if (LMethod = 'tools/call') and (ToolName(LMessage) = 'ask') then
       AnswerAsk(AContext, AResponseInfo, LId)
+    else if (LMethod = 'tools/call') and (ToolName(LMessage) = 'slow') then
+      AnswerSlow(AContext, AResponseInfo, LId)
     else if LMethod = 'tools/call' then
       AnswerJSON(AResponseInfo, LId, TextResult('hello ' + LMessage.GetValue<string>('params.arguments.name', '?')))
     else

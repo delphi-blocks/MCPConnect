@@ -35,6 +35,7 @@ This feature is under development on the `feature/mcp-2026-07-28` branch. Names 
 | Progress and log notifications | `notifications/progress`, `notifications/message` | `OnNotification` |
 | Change notifications | `subscriptions/listen` | `Listen`, `IMCPSubscription` (HTTP only) |
 | Cancellation on timeout | `notifications/cancelled` | `CallTimeout` (stdio) |
+| Cancel calls in progress | stream close / `notifications/cancelled` | `Cancel` (any thread) |
 | Header mirroring | `x-mcp-header` → `Mcp-Param-*` | automatic over HTTP |
 | Any other method | — | `Call`, `ExecuteAs<T>` |
 
@@ -522,6 +523,21 @@ end;
 
 When a stdio call times out the client does more than stop waiting: it sends `notifications/cancelled` for the request, so the server stops working on an answer nobody will read, then raises `EJRPCClientError`.
 
+`Cancel` stops every call of the client still waiting for its answer, from any thread, and returns at once; each of those calls raises `EMCPClientCancelledError` (an `EJRPCClientError`) in its own thread:
+
+```pascal
+// A "Stop" button, while a worker thread is inside LClient.CallTool(...)
+procedure TMainForm.StopClick(Sender: TObject);
+begin
+  FClient.Cancel;
+end;
+```
+
+- **stdio**: the call is completed at once and the server gets `notifications/cancelled`, so the tool stops working. The connection stays usable, other calls included.
+- **HTTP (2026-07-28)**: the answer stream is closed, which is how this revision cancels; a server sees the disconnect at its next write. No notification is sent: a stateless server could not tie it to the request.
+- **HTTP, legacy session**: the stream is closed and `notifications/cancelled` is also sent inside the session, from a thread of its own.
+- A call whose answer already arrived returns it, and so does an HTTP call whose request had not left yet when `Cancel` ran. A handler running inside the call (`OnElicitation` waiting for the user) is not interrupted: the call stops once it returns. A call started after `Cancel` is not affected. Subscriptions are closed through `IMCPSubscription.Close`.
+
 ## Errors
 
 | Situation | What you get |
@@ -533,6 +549,7 @@ When a stdio call times out the client does more than stop waiting: it sends `no
 | `input_required` with no handler | `EMCPClientInputRequiredError` with the raw `Payload` |
 | HTTP error status with no JSON-RPC body | `EMCPHTTPStatusError` (an `EJRPCClientError`) with `StatusCode` |
 | Legacy server answers an unknown protocol version | `EJRPCClientError` |
+| The call was stopped by `Cancel` | `EMCPClientCancelledError` (an `EJRPCClientError`) |
 | Transport, timeout, malformed answer, endless paging | `EJRPCClientError` |
 
 ```pascal

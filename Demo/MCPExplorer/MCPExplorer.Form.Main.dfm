@@ -524,10 +524,17 @@ object frmMain: TfrmMain
               DesignSize = (
                 563
                 35)
-              object lblToolLeftOut: TLabel
-                Left = 176
+              object lblToolLogLevel: TLabel
+                Left = 180
                 Top = 10
-                Width = 379
+                Width = 45
+                Height = 15
+                Caption = 'Log level'
+              end
+              object lblToolLeftOut: TLabel
+                Left = 346
+                Top = 10
+                Width = 209
                 Height = 15
                 Anchors = [akLeft, akTop, akRight]
                 AutoSize = False
@@ -550,6 +557,58 @@ object frmMain: TfrmMain
                 Height = 27
                 Action = actToolReset
                 TabOrder = 1
+              end
+              object cbbToolLogLevel: TComboBox
+                Left = 236
+                Top = 6
+                Width = 100
+                Height = 23
+                Style = csDropDownList
+                ItemIndex = 0
+                TabOrder = 2
+                Text = '(none)'
+                Items.Strings = (
+                  '(none)'
+                  'debug'
+                  'info'
+                  'notice'
+                  'warning'
+                  'error'
+                  'critical'
+                  'alert'
+                  'emergency')
+              end
+            end
+            object pnlToolProgress: TPanel
+              Left = 0
+              Top = 210
+              Width = 563
+              Height = 24
+              Align = alTop
+              BevelOuter = bvNone
+              TabOrder = 3
+              Visible = False
+              DesignSize = (
+                563
+                24)
+              object lblToolProgress: TLabel
+                Left = 180
+                Top = 2
+                Width = 375
+                Height = 19
+                Anchors = [akLeft, akTop, akRight]
+                AutoSize = False
+                EllipsisPosition = epEndEllipsis
+                ParentShowHint = False
+                ShowHint = True
+              end
+              object pbTool: TProgressBar
+                Left = 5
+                Top = 4
+                Width = 162
+                Height = 14
+                Max = 1000
+                TabOrder = 0
               end
             end
             object memToolResult: TMemo

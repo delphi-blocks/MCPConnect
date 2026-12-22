@@ -74,6 +74,15 @@ type and size. A tool that reports a failure (`isError`) is told apart from a ca
 failed. **Cancel** stops a call in progress, and the Traffic tab has it all as it
 travelled.
 
+Every call asks for progress: when the server reports it, a bar and its message appear
+under the buttons, and stay at the last step when the call ends. **Log level** asks the
+server for its log messages too, of that severity and up. They show as the tool runs,
+and stay below its result: the first 1000, the Traffic tab has the others.
+`Demo/MCPServerTest` has tools that do both, and a test for the other features too.
+
+Both are asked for in the `_meta` of the request, as 2026-07-28 does. An older server is
+asked for neither, and the level is off.
+
 The explorer declares no capability to answer a tool that asks for input (MRTR). Such
 a tool refuses the call, or does without the answer: one that would ask for a
 confirmation may go ahead with none.
@@ -135,6 +144,7 @@ up, a transport failure.
 | `MCPExplorer.Frame.Field.pas/.dfm` | one parameter, designed with its editors: open it to change how every field looks |
 | `MCPExplorer.ToolFields.pas` | how each parameter is edited and converted, with no VCL |
 | `MCPExplorer.Describe.pas` | turns a tool, a resource or a prompt into text |
+| `MCPExplorer.CallEvents.pas` | reads the progress and the log messages of a call, with no VCL |
 | `MCPExplorer.Content.pas` | turns contents, prompt messages and errors into text, with no VCL |
 | `MCPExplorer.UriTemplate.pas` | expands a URI template (RFC 6570), with no VCL: `ReadResource` takes the URI |
 | `MCPExplorer.ToolCall.pas` | the arguments and the result of a tool call as text, with no VCL |

@@ -25,6 +25,7 @@ uses
   MCPConnect.MCP.Types.Resources,
   MCPConnect.MCP.Types.Prompts,
 
+  MCPExplorer.CallEvents,
   MCPExplorer.Connection,
   MCPExplorer.Frame.ToolForm,
   MCPExplorer.Traffic;
@@ -93,6 +94,11 @@ type
     lblToolLeftOut: TLabel;
     btnToolCall: TButton;
     btnToolReset: TButton;
+    lblToolLogLevel: TLabel;
+    cbbToolLogLevel: TComboBox;
+    pnlToolProgress: TPanel;
+    lblToolProgress: TLabel;
+    pbTool: TProgressBar;
     memToolResult: TMemo;
     tsResources: TTabSheet;
     lvResources: TListView;
@@ -204,6 +210,16 @@ type
     FCallTool: TMCPTool;
 
     /// <summary>
+    ///   What the server logged during the last call, up to MAX_CALL_LOG lines.
+    /// </summary>
+    FCallLog: TStringList;
+
+    /// <summary>
+    ///   How many messages it logged, the ones past MAX_CALL_LOG included.
+    /// </summary>
+    FCallLogCount: Integer;
+
+    /// <summary>
     ///   The resource or the template in the Read tab, nil when there is none. Owned by the connection.
     /// </summary>
     FResource: TObject;
@@ -242,6 +258,10 @@ type
     procedure SetCallTool(ATool: TMCPTool);
     procedure ShowToolForm;
     procedure ToolFormChange(Sender: TObject);
+    function CallListener(const AName: string): TCallListener;
+    procedure ShowCallProgress(const AName: string; const AProgress: TCallProgress);
+    procedure AddCallMessage(ATime: TDateTime; const AMessage: TCallMessage);
+    procedure ShowCallLog;
     procedure SetResource(AItem: TObject);
     procedure SetPrompt(APrompt: TMCPPrompt);
     procedure FillEditor(AEditor: TValueListEditor; const AKey: string; const ANames: TArray<string>);
@@ -288,6 +308,11 @@ uses
 
 const
   NOT_DECLARED = 'not declared';
+
+  /// <summary>
+  ///   Log messages shown for one call: the Traffic tab has the others.
+  /// </summary>
+  MAX_CALL_LOG = 1000;
 
 /// <summary>
 ///   Adds a row: the first value is the item's caption, the others its columns. AData is what the row
@@ -350,6 +375,7 @@ end;
 procedure TfrmMain.FormCreate(Sender: TObject);
 begin
   FTraffic := TTrafficLog.Create;
+  FCallLog := TStringList.Create;
   FArguments := TDictionary<string, string>.Create;
   fraToolForm.OnChange := ToolFormChange;
   ShowTraffic;
@@ -364,6 +390,7 @@ begin
   FConnection.Free;
   FContents.Free;
   FArguments.Free;
+  FCallLog.Free;
   FTraffic.Free;
 end;
 
@@ -441,6 +468,8 @@ begin
 
   actToolCall.Enabled := LIdle and LConnected and Assigned(FCallTool);
   actToolReset.Enabled := Assigned(FCallTool);
+  // The level goes with each request from 2026-07-28 on; before, it was one for the whole session
+  cbbToolLogLevel.Enabled := LIdle and LConnected and Assigned(FConnection.Client) and not FConnection.Client.IsLegacy;
   memToolArguments.ReadOnly := not Assigned(FCallTool);
   // The form shows them all
   lblToolLeftOut.Visible := pcArguments.ActivePage = tsToolArguments;
@@ -881,6 +910,7 @@ begin
   lblToolLeftOut.Caption := LLeftOut.Replace('&', '&&');
   lblToolLeftOut.Hint := LLeftOut;
   memToolResult.Clear;
+  pnlToolProgress.Visible := False;
   ShowToolForm;
   UpdateControls;
 end;
@@ -942,7 +972,8 @@ end;
 
 procedure TfrmMain.actToolCallExecute(Sender: TObject);
 var
-  LName: string;
+  LName, LLogLevel: string;
+  LListener: TCallListener;
   LInvalid: TfraField;
   LArguments: TJSONObject;
   LResult: TCallToolResult;
@@ -972,13 +1003,22 @@ begin
   end;
 
   memToolResult.Clear;
+  pnlToolProgress.Visible := False;
+  FCallLog.Clear;
+  FCallLogCount := 0;
+
+  // The first item, "(none)", is no level
+  LLogLevel := '';
+  if cbbToolLogLevel.ItemIndex > 0 then
+    LLogLevel := cbbToolLogLevel.Text;
+  LListener := CallListener(LName);
   LResult := nil;
   LWatch := TStopwatch.StartNew;
 
   RunWork(Format('Calling %s...', [LName]),
     procedure
     begin
-      LResult := FConnection.CallTool(LName, LArguments);
+      LResult := FConnection.CallTool(LName, LArguments, LLogLevel, LListener);
     end,
     procedure(AError: Exception)
     var
@@ -994,11 +1034,96 @@ begin
           LText := TToolCall.Describe(LResult);
         end;
         ShowOutcome(memToolResult, LName, LOutcome, LText, LWatch.ElapsedMilliseconds, AError);
+        ShowCallLog;
       finally
         LResult.Free;
         LArguments.Free;
       end;
     end);
+end;
+
+function TfrmMain.CallListener(const AName: string): TCallListener;
+begin
+  // Called from the worker, or from the thread that reads a stdio server. What they queue is
+  // delivered before the end of the work.
+  Result.OnProgress :=
+    procedure(AProgress: TCallProgress)
+    begin
+      TThread.Queue(nil,
+        procedure
+        begin
+          ShowCallProgress(AName, AProgress);
+        end);
+    end;
+
+  Result.OnMessage :=
+    procedure(AMessage: TCallMessage)
+    var
+      LTime: TDateTime;
+    begin
+      LTime := Now;
+      TThread.Queue(nil,
+        procedure
+        begin
+          AddCallMessage(LTime, AMessage);
+        end);
+    end;
+end;
+
+procedure TfrmMain.ShowCallProgress(const AName: string; const AProgress: TCallProgress);
+var
+  LText: string;
+begin
+  // Without a total there is no telling how far it is, only that it goes on
+  if AProgress.Fraction < 0 then
+    pbTool.Style := pbstMarquee
+  else
+  begin
+    pbTool.Style := pbstNormal;
+    pbTool.Position := Round(AProgress.Fraction * pbTool.Max);
+  end;
+
+  // It names the tool: another one may have been selected meanwhile
+  LText := AName + ': ' + AProgress.ToString;
+  lblToolProgress.Caption := OneLine(LText).Replace('&', '&&');
+  lblToolProgress.Hint := LText;
+
+  if not pnlToolProgress.Visible then
+  begin
+    pnlToolProgress.Top := pnlToolCall.Top + pnlToolCall.Height;
+    pnlToolProgress.Visible := True;
+  end;
+end;
+
+procedure TfrmMain.AddCallMessage(ATime: TDateTime; const AMessage: TCallMessage);
+begin
+  Inc(FCallLogCount);
+  if FCallLogCount > MAX_CALL_LOG then
+    Exit;
+
+  FCallLog.Add(FormatDateTime('hh:nn:ss.zzz', ATime) + '  ' + AMessage.ToString);
+  // As it comes; the outcome takes its place when the call ends
+  memToolResult.Lines.Add(AdjustLineBreaks(FCallLog[FCallLog.Count - 1], tlbsCRLF));
+end;
+
+procedure TfrmMain.ShowCallLog;
+var
+  LText: string;
+begin
+  // The last progress stays, but nothing goes on any more
+  if pbTool.Style = pbstMarquee then
+  begin
+    pbTool.Style := pbstNormal;
+    pbTool.Position := 0;
+  end;
+
+  if FCallLogCount = 0 then
+    Exit;
+
+  LText := Format('--- log (%d) ---', [FCallLogCount]) + sLineBreak + AdjustLineBreaks(FCallLog.Text, tlbsCRLF);
+  if FCallLogCount > MAX_CALL_LOG then
+    LText := LText + Format('(%d more in the Traffic tab)', [FCallLogCount - MAX_CALL_LOG]);
+  memToolResult.Text := TrimRight(memToolResult.Text) + sLineBreak + sLineBreak + LText;
 end;
 
 procedure TfrmMain.ShowOutcome(AMemo: TMemo; const AName, AOutcome, AText: string; AElapsedMs: Int64;

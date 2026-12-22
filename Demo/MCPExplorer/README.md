@@ -10,6 +10,7 @@ server exposes:
 | Tools | every tool with its hints, its parameters and its definition as JSON |
 | Resources | resources and resource templates, with URI, MIME type and definition |
 | Prompts | every prompt with its arguments and its definition |
+| Traffic | every message sent and received, with the HTTP status and headers or the server's stderr |
 | Log | connections, errors and the notifications a server sends on its own |
 
 It only discovers and lists: no tool is called, no resource is read. For those,
@@ -50,6 +51,19 @@ A tab caption tells how its list went: `Tools (8)`, `Tools (n/a)` when the
 server does not implement it, `Tools (error)` when the call failed. One failing
 list does not stop the others.
 
+## Traffic
+
+Each row is one event of `TMCPClient.OnTrace`, from the handshake on; the details
+show it whole, JSON indented. An answer carries the method it answers and how long
+it took. Errors are in red: a JSON-RPC error, a failed tool, an HTTP status from 400
+up, a transport failure.
+
+- **Filter** searches the method, the event and the whole text.
+- **Save** writes the rows shown as JSON Lines. Credentials in the headers are
+  masked, the messages, the URL and stderr are not: look before you share the file.
+- The rows stay after a disconnection, or a connection that failed, until Clear. The
+  newest 5000 are kept.
+
 ## Where to look
 
 | Unit | What it holds |
@@ -57,7 +71,9 @@ list does not stop the others.
 | `MCPExplorer.Connection.pas` | the MCP half, with no VCL: `TMCPClient`, the two transports, the four lists, cancellation |
 | `MCPExplorer.Form.Main.pas/.dfm` | the UI. Every control is on the form at design time, none is created in code |
 | `MCPExplorer.Describe.pas` | turns a tool, a resource or a prompt into text |
+| `MCPExplorer.Traffic.pas` | the traffic log, with no VCL: pairs answers to requests, filters, saves |
 
 Calls to the server block, so the form runs them on a worker thread (`RunWork`)
 and touches the lists only when no work is running. Cancel stops the call in
-progress with `TMCPClient.Cancel`.
+progress with `TMCPClient.Cancel`. The trace arrives on the threads that send and
+read, and reaches the form with `TThread.Queue`.

@@ -674,9 +674,134 @@ object frmMain: TfrmMain
         end
       end
     end
+    object tsTraffic: TTabSheet
+      Caption = 'Traffic'
+      ImageIndex = 4
+      object pnlTrafficBar: TPanel
+        Left = 0
+        Top = 0
+        Width = 1016
+        Height = 37
+        Align = alTop
+        BevelOuter = bvNone
+        TabOrder = 0
+        object lblTrafficFilter: TLabel
+          Left = 8
+          Top = 11
+          Width = 26
+          Height = 15
+          Caption = '&Filter'
+          FocusControl = edtTrafficFilter
+        end
+        object edtTrafficFilter: TEdit
+          Left = 44
+          Top = 7
+          Width = 260
+          Height = 23
+          TabOrder = 0
+          TextHint = 'a method, stderr, any text'
+          OnChange = edtTrafficFilterChange
+        end
+        object chkTrafficFollow: TCheckBox
+          Left = 320
+          Top = 10
+          Width = 150
+          Height = 17
+          Caption = 'Scroll to the &newest'
+          Checked = True
+          State = cbChecked
+          TabOrder = 1
+        end
+        object btnTrafficClear: TButton
+          Left = 480
+          Top = 5
+          Width = 75
+          Height = 27
+          Action = actTrafficClear
+          TabOrder = 2
+        end
+        object btnTrafficSave: TButton
+          Left = 561
+          Top = 5
+          Width = 75
+          Height = 27
+          Action = actTrafficSave
+          TabOrder = 3
+        end
+      end
+      object lvTraffic: TListView
+        Left = 0
+        Top = 37
+        Width = 580
+        Height = 418
+        Align = alLeft
+        Columns = <
+          item
+            Caption = 'Time'
+            Width = 90
+          end
+          item
+            Caption = 'Event'
+            Width = 70
+          end
+          item
+            Caption = 'Message'
+            Width = 230
+          end
+          item
+            Caption = 'Id'
+            Width = 45
+          end
+          item
+            Alignment = taRightJustify
+            Caption = 'ms'
+            Width = 50
+          end
+          item
+            Alignment = taRightJustify
+            Caption = 'Bytes'
+            Width = 65
+          end>
+        DoubleBuffered = True
+        HideSelection = False
+        OwnerData = True
+        ReadOnly = True
+        RowSelect = True
+        ParentDoubleBuffered = False
+        TabOrder = 1
+        ViewStyle = vsReport
+        OnCustomDrawItem = lvTrafficCustomDrawItem
+        OnData = lvTrafficData
+        OnSelectItem = lvTrafficSelectItem
+      end
+      object splTraffic: TSplitter
+        Left = 580
+        Top = 37
+        Width = 5
+        Height = 418
+        ResizeStyle = rsUpdate
+      end
+      object memTraffic: TMemo
+        Left = 585
+        Top = 37
+        Width = 431
+        Height = 418
+        Align = alClient
+        Font.Charset = DEFAULT_CHARSET
+        Font.Color = clWindowText
+        Font.Height = -13
+        Font.Name = 'Consolas'
+        Font.Style = []
+        ParentFont = False
+        ReadOnly = True
+        ScrollBars = ssBoth
+        TabOrder = 2
+        WordWrap = False
+      end
+    end
     object tsLog: TTabSheet
       Caption = 'Log'
-      ImageIndex = 4
+      ImageIndex = 5
       object memLog: TMemo
         Left = 0
         Top = 0
@@ -724,12 +849,27 @@ object frmMain: TfrmMain
       Caption = 'Cancel'
       OnExecute = actCancelExecute
     end
+    object actTrafficClear: TAction
+      Caption = 'Clear'
+      OnExecute = actTrafficClearExecute
+    end
+    object actTrafficSave: TAction
+      Caption = 'Save...'
+      OnExecute = actTrafficSaveExecute
+    end
   end
   object dlgCommand: TOpenDialog
     Filter = 'Programs (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|All files (*.*)|*.*'
     Options = [ofHideReadOnly, ofPathMustExist, ofFileMustExist, ofEnableSizing]
     Left = 720
     Top = 304
+  end
+  object dlgTraffic: TSaveDialog
+    DefaultExt = 'jsonl'
+    Filter = 'JSON Lines (*.jsonl)|*.jsonl|All files (*.*)|*.*'
+    Options = [ofOverwritePrompt, ofHideReadOnly, ofPathMustExist, ofEnableSizing]
+    Left = 720
+    Top = 368
   end
   object tmrCancel: TTimer
     Enabled = False

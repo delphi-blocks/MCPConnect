@@ -7,13 +7,15 @@ program MCPExplorer;
 
   Connects to any MCP server, over Streamable HTTP or by launching a stdio one,
   and shows what it exposes: identity, capabilities, instructions, tools,
-  resources, resource templates and prompts.
+  resources, resource templates and prompts, and the traffic it all took.
 
     * MCPExplorer.Form.Main   the UI. Every control is on the form at design time:
                               open it in the Form Designer to change the layout.
     * MCPExplorer.Connection  the MCP half: TMCPClient, its transports and the lists.
                               No VCL in it, so it is the unit to read (or to reuse).
     * MCPExplorer.Describe    turns a tool, a resource or a prompt into text.
+    * MCPExplorer.Traffic     the events of TMCPClient.OnTrace, each answer paired to its
+                              request.
 
   Nothing is executed on the server: the explorer only discovers and lists.
 
@@ -25,7 +27,8 @@ uses
   Vcl.Forms,
   MCPExplorer.Form.Main in 'MCPExplorer.Form.Main.pas' {frmMain},
   MCPExplorer.Connection in 'MCPExplorer.Connection.pas',
-  MCPExplorer.Describe in 'MCPExplorer.Describe.pas';
+  MCPExplorer.Describe in 'MCPExplorer.Describe.pas',
+  MCPExplorer.Traffic in 'MCPExplorer.Traffic.pas';
 
 {$R *.res}
 

@@ -16,7 +16,10 @@ uses
   System.SysUtils, System.Classes, System.Actions,
   Vcl.Controls, Vcl.Forms, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.ComCtrls, Vcl.ActnList, Vcl.Dialogs,
 
-  MCPExplorer.Connection;
+  MCPConnect.Client,
+
+  MCPExplorer.Connection,
+  MCPExplorer.Traffic;
 
 type
   /// <summary>
@@ -91,6 +94,16 @@ type
     lvPromptArgs: TListView;
     tsPromptJSON: TTabSheet;
     memPromptJSON: TMemo;
+    tsTraffic: TTabSheet;
+    pnlTrafficBar: TPanel;
+    lblTrafficFilter: TLabel;
+    edtTrafficFilter: TEdit;
+    chkTrafficFollow: TCheckBox;
+    btnTrafficClear: TButton;
+    btnTrafficSave: TButton;
+    lvTraffic: TListView;
+    splTraffic: TSplitter;
+    memTraffic: TMemo;
     tsLog: TTabSheet;
     memLog: TMemo;
     sbStatus: TStatusBar;
@@ -99,7 +112,10 @@ type
     actDisconnect: TAction;
     actRefresh: TAction;
     actCancel: TAction;
+    actTrafficClear: TAction;
+    actTrafficSave: TAction;
     dlgCommand: TOpenDialog;
+    dlgTraffic: TSaveDialog;
     tmrCancel: TTimer;
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
@@ -113,12 +129,25 @@ type
     procedure lvToolsSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
     procedure lvResourcesSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
     procedure lvPromptsSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
+    procedure lvTrafficData(Sender: TObject; Item: TListItem);
+    procedure lvTrafficSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
+    procedure lvTrafficCustomDrawItem(Sender: TCustomListView; Item: TListItem; State: TCustomDrawState;
+      var DefaultDraw: Boolean);
+    procedure edtTrafficFilterChange(Sender: TObject);
+    procedure actTrafficClearExecute(Sender: TObject);
+    procedure actTrafficSaveExecute(Sender: TObject);
   private
     FConnection: TExplorerConnection;
     FWorker: TThread;
     FWorkDone: TWorkDoneProc;
     FBusy: Boolean;
     FClosing: Boolean;
+    FTraffic: TTrafficLog;
+
+    /// <summary>
+    ///   The number of the traffic entry in the details, 0 when there is none.
+    /// </summary>
+    FTrafficShown: Integer;
 
     procedure RunWork(const AStatus: string; const AWork: TProc; const ADone: TWorkDoneProc);
     procedure WorkTerminated(Sender: TObject);
@@ -129,6 +158,10 @@ type
     procedure SetStatus(const AText: string);
     procedure Log(const AMessage: string);
     procedure ReportError(const AAction: string; AError: Exception);
+
+    procedure Trace(const AEvent: TMCPTraceEvent);
+    procedure ShowTraffic;
+    procedure RestoreTrafficSelection;
 
     procedure ClearViews;
     procedure ShowConnection;
@@ -148,11 +181,10 @@ implementation
 {$R *.dfm}
 
 uses
-  Winapi.Windows, Winapi.Messages,
+  Winapi.Windows, Winapi.Messages, System.Diagnostics, Vcl.Graphics,
 
   Neon.Core.Nullables,
 
-  MCPConnect.Client,
   MCPConnect.MCP.Types.Base,
   MCPConnect.MCP.Types.Tool,
   MCPConnect.MCP.Types.Resources,
@@ -210,6 +242,8 @@ end;
 
 procedure TfrmMain.FormCreate(Sender: TObject);
 begin
+  FTraffic := TTrafficLog.Create;
+  ShowTraffic;
   UpdateControls;
   SetStatus('Not connected');
 end;
@@ -219,6 +253,7 @@ begin
   // FormCloseQuery has already ended the work and the connection
   FWorker.Free;
   FConnection.Free;
+  FTraffic.Free;
 end;
 
 procedure TfrmMain.FormCloseQuery(Sender: TObject; var CanClose: Boolean);
@@ -367,7 +402,7 @@ end;
 procedure TfrmMain.actConnectExecute(Sender: TObject);
 begin
   ClearViews;
-  FConnection := TExplorerConnection.Create(ReadSettings, Log);
+  FConnection := TExplorerConnection.Create(ReadSettings, Log, Trace);
 
   RunWork('Connecting...',
     procedure
@@ -669,6 +704,123 @@ begin
   finally
     lvPromptArgs.Items.EndUpdate;
   end;
+end;
+
+procedure TfrmMain.Trace(const AEvent: TMCPTraceEvent);
+var
+  LEvent: TMCPTraceEvent;
+  LTime: TDateTime;
+  LStamp: Int64;
+begin
+  // Called from the worker and from the threads that read a stdio server. The time is taken here:
+  // the main thread may get to it later.
+  LEvent := AEvent;
+  LTime := Now;
+  LStamp := TStopwatch.GetTimeStamp;
+
+  // Queue, not Synchronize: the traffic does not wait for the screen
+  TThread.Queue(nil,
+    procedure
+    begin
+      if FTraffic.Add(LEvent, LTime, LStamp) then
+        RestoreTrafficSelection;
+      ShowTraffic;
+    end);
+end;
+
+procedure TfrmMain.ShowTraffic;
+begin
+  // The list is virtual: it is told how many rows there are and asks for the ones on screen
+  lvTraffic.Items.Count := FTraffic.Visible.Count;
+  lvTraffic.Invalidate;
+
+  if chkTrafficFollow.Checked and (FTraffic.Visible.Count > 0) then
+    lvTraffic.Items[FTraffic.Visible.Count - 1].MakeVisible(False);
+
+  if FTraffic.Count = 0 then
+    tsTraffic.Caption := 'Traffic'
+  else
+    tsTraffic.Caption := Format('Traffic (%d)', [FTraffic.Count]);
+
+  actTrafficClear.Enabled := FTraffic.Count > 0;
+  actTrafficSave.Enabled := FTraffic.Visible.Count > 0;
+end;
+
+procedure TfrmMain.RestoreTrafficSelection;
+var
+  LIndex: Integer;
+begin
+  // A virtual list selects a position, not an entry: once the rows moved it has to be told again
+  LIndex := FTraffic.VisibleIndexOf(FTrafficShown);
+  lvTraffic.Items.Count := FTraffic.Visible.Count;
+  lvTraffic.ItemIndex := LIndex;
+  if LIndex < 0 then
+  begin
+    FTrafficShown := 0;
+    memTraffic.Clear;
+  end;
+end;
+
+procedure TfrmMain.lvTrafficData(Sender: TObject; Item: TListItem);
+var
+  LEntry: TTrafficEntry;
+begin
+  if (Item.Index < 0) or (Item.Index >= FTraffic.Visible.Count) then
+    Exit;
+
+  LEntry := FTraffic.Visible[Item.Index];
+  Item.Caption := FormatDateTime('hh:nn:ss.zzz', LEntry.Time);
+  Item.SubItems.Add(LEntry.KindName);
+  Item.SubItems.Add(LEntry.Title);
+  Item.SubItems.Add(LEntry.Id);
+  if LEntry.ElapsedMs >= 0 then
+    Item.SubItems.Add(LEntry.ElapsedMs.ToString)
+  else
+    Item.SubItems.Add('');
+  Item.SubItems.Add(LEntry.Size.ToString);
+end;
+
+procedure TfrmMain.lvTrafficCustomDrawItem(Sender: TCustomListView; Item: TListItem; State: TCustomDrawState;
+  var DefaultDraw: Boolean);
+begin
+  if (Item.Index >= 0) and (Item.Index < FTraffic.Visible.Count) and FTraffic.Visible[Item.Index].IsError then
+    Sender.Canvas.Font.Color := clRed;
+end;
+
+procedure TfrmMain.lvTrafficSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
+var
+  LEntry: TTrafficEntry;
+begin
+  if not Selected or (Item.Index < 0) or (Item.Index >= FTraffic.Visible.Count) then
+    Exit;
+
+  LEntry := FTraffic.Visible[Item.Index];
+  // Selected again after the rows moved: the details keep their scroll position
+  if LEntry.Number = FTrafficShown then
+    Exit;
+
+  FTrafficShown := LEntry.Number;
+  memTraffic.Text := LEntry.Details;
+end;
+
+procedure TfrmMain.edtTrafficFilterChange(Sender: TObject);
+begin
+  FTraffic.Filter := Trim(edtTrafficFilter.Text);
+  RestoreTrafficSelection;
+  ShowTraffic;
+end;
+
+procedure TfrmMain.actTrafficClearExecute(Sender: TObject);
+begin
+  FTraffic.Clear;
+  RestoreTrafficSelection;
+  ShowTraffic;
+end;
+
+procedure TfrmMain.actTrafficSaveExecute(Sender: TObject);
+begin
+  if dlgTraffic.Execute then
+    FTraffic.SaveToFile(dlgTraffic.FileName);
 end;
 
 end.

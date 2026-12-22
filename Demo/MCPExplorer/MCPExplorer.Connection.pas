@@ -104,6 +104,7 @@ type
     FClientLock: TCriticalSection;
     FCancelled: Boolean;
     FOnLog: TExplorerLogProc;
+    FOnTrace: TMCPTraceHandler;
     FTools: TMCPTools;
     FResources: TMCPResources;
     FTemplates: TMCPTemplates;
@@ -123,7 +124,11 @@ type
     function GetSectionState(ASection: TExplorerSection): TExplorerSectionState;
     function GetSectionError(ASection: TExplorerSection): string;
   public
-    constructor Create(const ASettings: TExplorerSettings; const AOnLog: TExplorerLogProc);
+    /// <param name="AOnTrace">
+    ///   Called with the traffic, from the threads TMCPClient.OnTrace names.
+    /// </param>
+    constructor Create(const ASettings: TExplorerSettings; const AOnLog: TExplorerLogProc;
+      const AOnTrace: TMCPTraceHandler);
     destructor Destroy; override;
 
     /// <summary>
@@ -180,12 +185,14 @@ uses
 
 { TExplorerConnection }
 
-constructor TExplorerConnection.Create(const ASettings: TExplorerSettings; const AOnLog: TExplorerLogProc);
+constructor TExplorerConnection.Create(const ASettings: TExplorerSettings; const AOnLog: TExplorerLogProc;
+  const AOnTrace: TMCPTraceHandler);
 begin
   inherited Create;
   FClientLock := TCriticalSection.Create;
   FSettings := ASettings;
   FOnLog := AOnLog;
+  FOnTrace := AOnTrace;
 end;
 
 destructor TExplorerConnection.Destroy;
@@ -248,6 +255,8 @@ begin
 
   Result.Protocol := FSettings.Protocol;
   Result.OnNotification := HandleNotification;
+  // Before Connect, so the handshake is in it
+  Result.OnTrace := FOnTrace;
 end;
 
 procedure TExplorerConnection.HandleNotification(const ANotification: TJRPCNotification);

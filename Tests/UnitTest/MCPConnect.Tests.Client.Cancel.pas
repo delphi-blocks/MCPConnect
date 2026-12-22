@@ -22,6 +22,8 @@ uses
 
   DUnitX.TestFramework,
 
+  JRPC.Connection,
+
   MCPConnect.Client,
   MCPConnect.Client.Transport.HTTP,
   MCPConnect.Client.Transport.Stdio;
@@ -49,6 +51,28 @@ type
     property ErrorMessage: string read FErrorMessage;
   end;
 
+  /// <summary>
+  ///   A server that reads everything and never answers. Keeps what the client sent.
+  /// </summary>
+  TSilentTransport = class(TInterfacedObject, IJRPCMessageTransport)
+  private
+    FLock: TCriticalSection;
+    FClosed: TEvent;
+    FSent: string;
+  public
+    constructor Create;
+    destructor Destroy; override;
+
+    function Receive(out AText: string): Boolean;
+    procedure Send(const AText: string);
+    procedure Close;
+
+    /// <summary>
+    ///   True when a message for AMethod was sent.
+    /// </summary>
+    function WasSent(const AMethod: string): Boolean;
+  end;
+
   [TestFixture]
   TMCPClientCancelTest = class
   private
@@ -60,6 +84,8 @@ type
     procedure TestStdioCancelReachesTheServer;
     [Test]
     procedure TestStdioCancelWithNothingRunning;
+    [Test]
+    procedure TestCancelDuringAutoProbeStopsConnect;
     [Test]
     procedure TestHttpCancelClosesTheStream;
     [Test]
@@ -105,6 +131,54 @@ end;
 function TBackgroundCall.Ended(ATimeout: Cardinal): Boolean;
 begin
   Result := WaitForSingleObject(Handle, ATimeout) = WAIT_OBJECT_0;
+end;
+
+{ TSilentTransport }
+
+constructor TSilentTransport.Create;
+begin
+  inherited Create;
+  FLock := TCriticalSection.Create;
+  FClosed := TEvent.Create(nil, True, False, '');
+end;
+
+destructor TSilentTransport.Destroy;
+begin
+  FClosed.Free;
+  FLock.Free;
+  inherited;
+end;
+
+function TSilentTransport.Receive(out AText: string): Boolean;
+begin
+  AText := '';
+  FClosed.WaitFor(INFINITE);
+  Result := False;
+end;
+
+procedure TSilentTransport.Send(const AText: string);
+begin
+  FLock.Enter;
+  try
+    FSent := FSent + AText + sLineBreak;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TSilentTransport.Close;
+begin
+  FClosed.SetEvent;
+end;
+
+function TSilentTransport.WasSent(const AMethod: string): Boolean;
+begin
+  FLock.Enter;
+  try
+    Result := FSent.Replace('\/', '/').Contains('"' + AMethod + '"');
+  finally
+    FLock.Leave;
+  end;
 end;
 
 { TMCPClientCancelTest }
@@ -196,6 +270,40 @@ begin
 
     // An earlier Cancel does not touch a call that starts after it
     Assert.AreEqual('echo', ToolText(LClient, 'clienttest_echo'));
+  finally
+    LClient.Free;
+  end;
+end;
+
+procedure TMCPClientCancelTest.TestCancelDuringAutoProbeStopsConnect;
+var
+  LSilent: TSilentTransport;
+  LTransport: IJRPCMessageTransport;
+  LClient: TMCPClient;
+  LCall: TBackgroundCall;
+begin
+  LSilent := TSilentTransport.Create;
+  LTransport := LSilent;
+  LClient := TMCPClient.Create(LTransport);
+  try
+    LClient.Protocol := TMCPClientProtocol.Auto;
+    // Ends the handshake of a Connect that goes on after the cancel, so the test fails, not hangs
+    LClient.CallTimeout := 8000;
+
+    LCall := TBackgroundCall.Create(
+      procedure
+      begin
+        LClient.Connect;
+      end);
+    try
+      CancelWhenRunning(LClient, LCall);
+    finally
+      LCall.Free;
+    end;
+
+    Assert.IsTrue(LSilent.WasSent('server/discover'), 'the probe was not sent');
+    // A cancelled probe says nothing about the server: it is no reason to try the older handshake
+    Assert.IsFalse(LSilent.WasSent('initialize'), 'Connect went on to initialize after the cancel');
   finally
     LClient.Free;
   end;

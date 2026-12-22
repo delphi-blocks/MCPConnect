@@ -605,6 +605,7 @@ end;
 ## See Also
 
 - `Demo/MCPClient` — the console client demo and its README
+- `Demo/MCPExplorer` — a VCL client that shows what a server exposes
 - [response.md](response.md) — the server side of MRTR
 - [notifications.md](notifications.md) — the server side of notifications and `subscriptions/listen`
 - [oauth.md](oauth.md) — obtaining the bearer token for a protected server

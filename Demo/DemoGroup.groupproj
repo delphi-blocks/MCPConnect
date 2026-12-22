@@ -24,6 +24,9 @@
         <Projects Include="MCPClient\MCPClient.dproj">
             <Dependencies/>
         </Projects>
+        <Projects Include="MCPExplorer\MCPExplorer.dproj">
+            <Dependencies/>
+        </Projects>
     </ItemGroup>
     <ProjectExtensions>
         <Borland.Personality>Default.Personality.12</Borland.Personality>
@@ -95,14 +98,23 @@
     <Target Name="MCPClient:Make">
         <MSBuild Projects="MCPClient\MCPClient.dproj" Targets="Make"/>
     </Target>
+    <Target Name="MCPExplorer">
+        <MSBuild Projects="MCPExplorer\MCPExplorer.dproj"/>
+    </Target>
+    <Target Name="MCPExplorer:Clean">
+        <MSBuild Projects="MCPExplorer\MCPExplorer.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="MCPExplorer:Make">
+        <MSBuild Projects="MCPExplorer\MCPExplorer.dproj" Targets="Make"/>
+    </Target>
     <Target Name="Build">
-        <CallTarget Targets="MCPServerStdio;MCPServerIndy;MCPServerWebBroker;MCPWindowsService;MCPStorageServer;MCPAuthServer;MCPClient"/>
+        <CallTarget Targets="MCPServerStdio;MCPServerIndy;MCPServerWebBroker;MCPWindowsService;MCPStorageServer;MCPAuthServer;MCPClient;MCPExplorer"/>
     </Target>
     <Target Name="Clean">
-        <CallTarget Targets="MCPServerStdio:Clean;MCPServerIndy:Clean;MCPServerWebBroker:Clean;MCPWindowsService:Clean;MCPStorageServer:Clean;MCPAuthServer:Clean;MCPClient:Clean"/>
+        <CallTarget Targets="MCPServerStdio:Clean;MCPServerIndy:Clean;MCPServerWebBroker:Clean;MCPWindowsService:Clean;MCPStorageServer:Clean;MCPAuthServer:Clean;MCPClient:Clean;MCPExplorer:Clean"/>
     </Target>
     <Target Name="Make">
-        <CallTarget Targets="MCPServerStdio:Make;MCPServerIndy:Make;MCPServerWebBroker:Make;MCPWindowsService:Make;MCPStorageServer:Make;MCPAuthServer:Make;MCPClient:Make"/>
+        <CallTarget Targets="MCPServerStdio:Make;MCPServerIndy:Make;MCPServerWebBroker:Make;MCPWindowsService:Make;MCPStorageServer:Make;MCPAuthServer:Make;MCPClient:Make;MCPExplorer:Make"/>
     </Target>
     <Import Project="$(BDS)\Bin\CodeGear.Group.Targets" Condition="Exists('$(BDS)\Bin\CodeGear.Group.Targets')"/>
 </Project>

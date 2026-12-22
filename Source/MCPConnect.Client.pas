@@ -1125,6 +1125,10 @@ end;
 
 function TMCPClient.ShouldFallBack(E: Exception): Boolean;
 begin
+  // Cancel stopped the probe: the caller wants Connect to end, not to try the other handshake
+  if E is EMCPClientCancelledError then
+    Exit(False);
+
   // A refusal in JSON-RPC: Method Not Found from a server that only knows initialize, or the
   // "not initialized" error some SDKs answer instead. -32022 is a 2026 server talking.
   if E is EJRPCRemoteError then

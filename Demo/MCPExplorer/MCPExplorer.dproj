@@ -81,11 +81,22 @@
             <Form>frmMain</Form>
             <FormType>dfm</FormType>
         </DCCReference>
+        <DCCReference Include="MCPExplorer.Frame.Field.pas">
+            <Form>fraField</Form>
+            <FormType>dfm</FormType>
+            <DesignClass>TFrame</DesignClass>
+        </DCCReference>
+        <DCCReference Include="MCPExplorer.Frame.ToolForm.pas">
+            <Form>fraToolForm</Form>
+            <FormType>dfm</FormType>
+            <DesignClass>TFrame</DesignClass>
+        </DCCReference>
         <DCCReference Include="MCPExplorer.Connection.pas"/>
         <DCCReference Include="MCPExplorer.Describe.pas"/>
         <DCCReference Include="MCPExplorer.Content.pas"/>
         <DCCReference Include="MCPExplorer.UriTemplate.pas"/>
         <DCCReference Include="MCPExplorer.ToolCall.pas"/>
+        <DCCReference Include="MCPExplorer.ToolFields.pas"/>
         <DCCReference Include="MCPExplorer.Checks.pas"/>
         <DCCReference Include="MCPExplorer.Traffic.pas"/>
         <BuildConfiguration Include="Base">

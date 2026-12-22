@@ -382,7 +382,7 @@ object frmMain: TfrmMain
           Left = 0
           Top = 0
           Width = 571
-          Height = 170
+          Height = 100
           Align = alTop
           ReadOnly = True
           ScrollBars = ssVertical
@@ -390,7 +390,7 @@ object frmMain: TfrmMain
         end
         object splToolInfo: TSplitter
           Left = 0
-          Top = 170
+          Top = 100
           Width = 571
           Height = 5
           Cursor = crVSplit
@@ -399,9 +399,9 @@ object frmMain: TfrmMain
         end
         object pcTool: TPageControl
           Left = 0
-          Top = 175
+          Top = 105
           Width = 571
-          Height = 280
+          Height = 350
           ActivePage = tsToolParams
           Align = alClient
           TabOrder = 1
@@ -411,7 +411,7 @@ object frmMain: TfrmMain
               Left = 0
               Top = 0
               Width = 563
-              Height = 250
+              Height = 320
               Align = alClient
               Columns = <
                 item
@@ -444,7 +444,7 @@ object frmMain: TfrmMain
               Left = 0
               Top = 0
               Width = 563
-              Height = 250
+              Height = 320
               Align = alClient
               Font.Charset = DEFAULT_CHARSET
               Font.Color = clWindowText
@@ -461,27 +461,52 @@ object frmMain: TfrmMain
           object tsToolCall: TTabSheet
             Caption = 'Call'
             ImageIndex = 2
-            object memToolArguments: TMemo
+            object pcArguments: TPageControl
               Left = 0
               Top = 0
               Width = 563
-              Height = 95
+              Height = 170
+              ActivePage = tsToolForm
               Align = alTop
-              Font.Charset = DEFAULT_CHARSET
-              Font.Color = clWindowText
-              Font.Height = -13
-              Font.Name = 'Consolas'
-              Font.Style = []
-              ParentFont = False
-              ReadOnly = True
-              ScrollBars = ssBoth
               TabOrder = 0
-              WordWrap = False
-              OnChange = memToolArgumentsChange
+              OnChange = pcArgumentsChange
+              object tsToolForm: TTabSheet
+                Caption = 'Form'
+                inline fraToolForm: TfraToolForm
+                  Left = 0
+                  Top = 0
+                  Width = 555
+                  Height = 140
+                  Align = alClient
+                  TabOrder = 0
+                end
+              end
+              object tsToolArguments: TTabSheet
+                Caption = 'JSON'
+                ImageIndex = 1
+                object memToolArguments: TMemo
+                  Left = 0
+                  Top = 0
+                  Width = 555
+                  Height = 140
+                  Align = alClient
+                  Font.Charset = DEFAULT_CHARSET
+                  Font.Color = clWindowText
+                  Font.Height = -13
+                  Font.Name = 'Consolas'
+                  Font.Style = []
+                  ParentFont = False
+                  ReadOnly = True
+                  ScrollBars = ssBoth
+                  TabOrder = 0
+                  WordWrap = False
+                  OnChange = memToolArgumentsChange
+                end
+              end
             end
             object splToolCall: TSplitter
               Left = 0
-              Top = 95
+              Top = 170
               Width = 563
               Height = 5
               Cursor = crVSplit
@@ -490,7 +515,7 @@ object frmMain: TfrmMain
             end
             object pnlToolCall: TPanel
               Left = 0
-              Top = 100
+              Top = 175
               Width = 563
               Height = 35
               Align = alTop
@@ -529,9 +554,9 @@ object frmMain: TfrmMain
             end
             object memToolResult: TMemo
               Left = 0
-              Top = 135
+              Top = 210
               Width = 563
-              Height = 115
+              Height = 110
               Align = alClient
               Font.Charset = DEFAULT_CHARSET
               Font.Color = clWindowText

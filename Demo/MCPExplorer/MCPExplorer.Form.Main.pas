@@ -2,7 +2,8 @@ unit MCPExplorer.Form.Main;
 
 {
   The explorer's only form. The controls are all in the .dfm; this unit fills them
-  and never creates one.
+  and never creates one. The form for the arguments of a tool is a frame, which adds
+  a frame for each parameter.
 
   Everything that talks to the server goes through RunWork, which runs it on a
   worker thread and comes back to the main thread when it ends. One work runs at a
@@ -25,6 +26,7 @@ uses
   MCPConnect.MCP.Types.Prompts,
 
   MCPExplorer.Connection,
+  MCPExplorer.Frame.ToolForm,
   MCPExplorer.Traffic;
 
 type
@@ -81,6 +83,10 @@ type
     tsToolJSON: TTabSheet;
     memToolJSON: TMemo;
     tsToolCall: TTabSheet;
+    pcArguments: TPageControl;
+    tsToolForm: TTabSheet;
+    fraToolForm: TfraToolForm;
+    tsToolArguments: TTabSheet;
     memToolArguments: TMemo;
     splToolCall: TSplitter;
     pnlToolCall: TPanel;
@@ -163,6 +169,7 @@ type
     procedure actCancelExecute(Sender: TObject);
     procedure tmrCancelTimer(Sender: TObject);
     procedure lvToolsSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
+    procedure pcArgumentsChange(Sender: TObject);
     procedure memToolArgumentsChange(Sender: TObject);
     procedure actToolCallExecute(Sender: TObject);
     procedure actToolResetExecute(Sender: TObject);
@@ -233,6 +240,8 @@ type
     procedure ReportError(const AAction: string; AError: Exception);
 
     procedure SetCallTool(ATool: TMCPTool);
+    procedure ShowToolForm;
+    procedure ToolFormChange(Sender: TObject);
     procedure SetResource(AItem: TObject);
     procedure SetPrompt(APrompt: TMCPPrompt);
     procedure FillEditor(AEditor: TValueListEditor; const AKey: string; const ANames: TArray<string>);
@@ -273,6 +282,7 @@ uses
   MCPExplorer.Checks,
   MCPExplorer.Content,
   MCPExplorer.Describe,
+  MCPExplorer.Frame.Field,
   MCPExplorer.ToolCall,
   MCPExplorer.UriTemplate;
 
@@ -341,6 +351,7 @@ procedure TfrmMain.FormCreate(Sender: TObject);
 begin
   FTraffic := TTrafficLog.Create;
   FArguments := TDictionary<string, string>.Create;
+  fraToolForm.OnChange := ToolFormChange;
   ShowTraffic;
   UpdateControls;
   SetStatus('Not connected');
@@ -431,6 +442,8 @@ begin
   actToolCall.Enabled := LIdle and LConnected and Assigned(FCallTool);
   actToolReset.Enabled := Assigned(FCallTool);
   memToolArguments.ReadOnly := not Assigned(FCallTool);
+  // The form shows them all
+  lblToolLeftOut.Visible := pcArguments.ActivePage = tsToolArguments;
 
   actResourceRead.Enabled := LIdle and LConnected and Assigned(FResource);
   // One file for one content: a resource with several has no single file to be saved as
@@ -868,7 +881,51 @@ begin
   lblToolLeftOut.Caption := LLeftOut.Replace('&', '&&');
   lblToolLeftOut.Hint := LLeftOut;
   memToolResult.Clear;
+  ShowToolForm;
   UpdateControls;
+end;
+
+procedure TfrmMain.ShowToolForm;
+var
+  LArguments: TJSONObject;
+begin
+  if not Assigned(FCallTool) then
+  begin
+    fraToolForm.Clear;
+    Exit;
+  end;
+  // Filled when it is opened: until then the JSON may change
+  if pcArguments.ActivePage <> tsToolForm then
+    Exit;
+
+  try
+    LArguments := TToolCall.Parse(memToolArguments.Text);
+  except
+    on E: EJSONException do
+    begin
+      pcArguments.ActivePage := tsToolArguments;
+      memToolResult.Text := 'The form cannot show these arguments. ' + AdjustLineBreaks(E.Message, tlbsCRLF);
+      Exit;
+    end;
+  end;
+
+  try
+    fraToolForm.ShowTool(FCallTool, LArguments);
+  finally
+    LArguments.Free;
+  end;
+end;
+
+procedure TfrmMain.pcArgumentsChange(Sender: TObject);
+begin
+  ShowToolForm;
+  UpdateControls;
+end;
+
+procedure TfrmMain.ToolFormChange(Sender: TObject);
+begin
+  // The JSON is what is kept and sent; the form only edits it
+  memToolArguments.Text := fraToolForm.ArgumentsText;
 end;
 
 procedure TfrmMain.memToolArgumentsChange(Sender: TObject);
@@ -886,10 +943,22 @@ end;
 procedure TfrmMain.actToolCallExecute(Sender: TObject);
 var
   LName: string;
+  LInvalid: TfraField;
   LArguments: TJSONObject;
   LResult: TCallToolResult;
   LWatch: TStopwatch;
 begin
+  if pcArguments.ActivePage = tsToolForm then
+  begin
+    LInvalid := fraToolForm.FirstInvalid;
+    if Assigned(LInvalid) then
+    begin
+      memToolResult.Text := Format('Not called. %s: %s', [LInvalid.Field.Name, LInvalid.Error]);
+      LInvalid.FocusEditor;
+      Exit;
+    end;
+  end;
+
   LName := FCallTool.Name;
   try
     LArguments := TToolCall.Parse(memToolArguments.Text);

@@ -55,10 +55,18 @@ list does not stop the others.
 
 ## Calling a tool
 
-Select a tool and open its **Call** tab. The arguments are a JSON object, started for
-you from the `inputSchema`: the required parameters, and the optional ones that have
-a default. The others are named next to the buttons. Your changes are kept for each
-tool until you disconnect; **Reset** starts over.
+Select a tool and open its **Call** tab. The arguments can be edited in two ways, and
+start from the `inputSchema`: the required parameters, and the optional ones that have
+a default.
+
+- **Form** has a field for each parameter: a list for an enum or a boolean, a text box
+  for the rest, where an object or an array is typed as JSON. A required one has a `*`.
+  A field left blank is not sent, except a required string, which is sent empty.
+- **JSON** is the object that is sent. It can hold what the form refuses, such as a value
+  of the wrong type; the optional parameters it lacks are named next to the buttons.
+
+They are two views of the same arguments: what you change in one is in the other. Your
+changes are kept for each tool until you disconnect; **Reset** starts over.
 
 **Call** runs the tool for real, whatever its hints say. The result shows each content
 under its own title, then the `structuredContent`; images and other binaries only as
@@ -123,6 +131,9 @@ up, a transport failure.
 |---|---|
 | `MCPExplorer.Connection.pas` | the MCP half, with no VCL: `TMCPClient`, the two transports, the four lists, cancellation |
 | `MCPExplorer.Form.Main.pas/.dfm` | the UI. Every control is on the form at design time, none is created in code |
+| `MCPExplorer.Frame.ToolForm.pas/.dfm` | the form for the arguments of a tool: it adds a `TfraField` for each parameter |
+| `MCPExplorer.Frame.Field.pas/.dfm` | one parameter, designed with its editors: open it to change how every field looks |
+| `MCPExplorer.ToolFields.pas` | how each parameter is edited and converted, with no VCL |
 | `MCPExplorer.Describe.pas` | turns a tool, a resource or a prompt into text |
 | `MCPExplorer.Content.pas` | turns contents, prompt messages and errors into text, with no VCL |
 | `MCPExplorer.UriTemplate.pas` | expands a URI template (RFC 6570), with no VCL: `ReadResource` takes the URI |

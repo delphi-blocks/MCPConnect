@@ -12,6 +12,9 @@ program MCPExplorer;
 
     * MCPExplorer.Form.Main   the UI. Every control is on the form at design time:
                               open it in the Form Designer to change the layout.
+    * MCPExplorer.Frame.ToolForm, .Frame.Field
+                              the arguments of a tool as a form, a frame for each.
+    * MCPExplorer.ToolFields  how each parameter is edited, from the inputSchema.
     * MCPExplorer.Connection  the MCP half: TMCPClient, its transports and the lists.
                               No VCL in it, so it is the unit to read (or to reuse).
     * MCPExplorer.Describe    turns a tool, a resource or a prompt into text.
@@ -31,11 +34,14 @@ program MCPExplorer;
 uses
   Vcl.Forms,
   MCPExplorer.Form.Main in 'MCPExplorer.Form.Main.pas' {frmMain},
+  MCPExplorer.Frame.Field in 'MCPExplorer.Frame.Field.pas' {fraField: TFrame},
+  MCPExplorer.Frame.ToolForm in 'MCPExplorer.Frame.ToolForm.pas' {fraToolForm: TFrame},
   MCPExplorer.Connection in 'MCPExplorer.Connection.pas',
   MCPExplorer.Describe in 'MCPExplorer.Describe.pas',
   MCPExplorer.Content in 'MCPExplorer.Content.pas',
   MCPExplorer.UriTemplate in 'MCPExplorer.UriTemplate.pas',
   MCPExplorer.ToolCall in 'MCPExplorer.ToolCall.pas',
+  MCPExplorer.ToolFields in 'MCPExplorer.ToolFields.pas',
   MCPExplorer.Checks in 'MCPExplorer.Checks.pas',
   MCPExplorer.Traffic in 'MCPExplorer.Traffic.pas';
 

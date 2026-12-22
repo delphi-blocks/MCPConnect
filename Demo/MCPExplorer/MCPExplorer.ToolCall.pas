@@ -21,11 +21,16 @@ type
     /// </summary>
     MAX_DEPTH = 8;
   private
-    class function Resolve(ASchema: TJSONValue; ARoot: TJSONObject): TJSONObject; static;
     class function IsRequired(ASchema: TJSONObject; const AName: string): Boolean; static;
     class function SampleObject(ASchema, ARoot: TJSONObject; ADepth: Integer): TJSONObject; static;
     class function SampleValue(ASchema: TJSONValue; ARoot: TJSONObject; ADepth: Integer): TJSONValue; static;
   public
+    /// <summary>
+    ///   The schema ASchema stands for: itself, or what its $ref leads to inside ARoot. nil when it is
+    ///   not an object or leads nowhere.
+    /// </summary>
+    class function Resolve(ASchema: TJSONValue; ARoot: TJSONObject): TJSONObject; static;
+
     /// <summary>
     ///   Arguments to start from: the required parameters, and the optional ones that have a
     ///   default, each with a value of the right type.

@@ -243,6 +243,30 @@ type
     function Tool(
       [McpParam('value', '')] const AValue: string
     ): string;
+
+    [McpTool('output_mismatch', 'Its structuredContent breaks the outputSchema three times: a text for the number ' +
+      'quantity, a price below the minimum, and no available', 'readonly')]
+    function OutputMismatch: TCallToolResult;
+
+    [McpTool('output_missing', 'Declares an outputSchema and succeeds without structuredContent', 'readonly')]
+    function OutputMissing: TCallToolResult;
+
+    [McpTool('output_remote_ref', 'Its outputSchema is a $ref to another document, which a client should not fetch: ' +
+      'the result cannot be judged', 'readonly')]
+    function OutputRemoteRef: TCallToolResult;
+
+    [McpTool('output_unevaluated', 'Its outputSchema uses unevaluatedProperties, which few validators know. The ' +
+      'result is right', 'readonly')]
+    function OutputUnevaluated: TCallToolResult;
+
+    [McpTool('output_error', 'Declares an outputSchema and fails: a result with isError needs no structuredContent, ' +
+      'so there is nothing to report', 'readonly')]
+    function OutputError: TCallToolResult;
+
+    /// <summary>
+    ///   Gives the output_* tools their outputSchema. The one generated from a method always agrees with its result.
+    /// </summary>
+    class procedure WriteOutputSchemas(ATools: TMCPToolsConfig);
   end;
 
 implementation
@@ -621,6 +645,60 @@ end;
 function TSloppyTools.Tool(const AValue: string): string;
 begin
   Result := 'Nothing wrong with the answer, only with the definition';
+end;
+
+function StructuredReply(const AJson: string): TCallToolResult;
+begin
+  // The same JSON as text too, as the specification recommends
+  Result := TCallToolReply.Structured(TJSONObject.ParseJSONValue(AJson), AJson);
+end;
+
+function TSloppyTools.OutputMismatch: TCallToolResult;
+begin
+  Result := StructuredReply('{"code":"A-100","quantity":"twelve","price":-5}');
+end;
+
+function TSloppyTools.OutputMissing: TCallToolResult;
+begin
+  Result := TCallToolReply.Text('Only this text: the structuredContent the outputSchema promises is not there');
+end;
+
+function TSloppyTools.OutputRemoteRef: TCallToolResult;
+begin
+  Result := StructuredReply('{"code":"A-100","quantity":12,"price":9.95,"available":true}');
+end;
+
+function TSloppyTools.OutputUnevaluated: TCallToolResult;
+begin
+  Result := StructuredReply('{"code":"A-100","quantity":12,"price":9.95,"available":true}');
+end;
+
+function TSloppyTools.OutputError: TCallToolResult;
+begin
+  Result := TCallToolReply.Fail('The tool failed on purpose, so it has no structuredContent');
+end;
+
+class procedure TSloppyTools.WriteOutputSchemas(ATools: TMCPToolsConfig);
+const
+  ITEM =
+    '"type":"object","properties":{' +
+    '"code":{"type":"string"},' +
+    '"quantity":{"type":"integer","minimum":0},' +
+    '"price":{"type":"number","minimum":0},' +
+    '"available":{"type":"boolean"}},' +
+    '"required":["code","quantity","price","available"]';
+
+  procedure Write(const AName, ASchema: string);
+  begin
+    ATools.Registry[AName].ExchangeOutputSchema(TJSONObject.ParseJSONValue(ASchema) as TJSONObject);
+  end;
+
+begin
+  Write('sloppy_output_mismatch', '{' + ITEM + '}');
+  Write('sloppy_output_missing', '{' + ITEM + '}');
+  Write('sloppy_output_remote_ref', '{"$ref":"https://example.com/schemas/stock-item.json"}');
+  Write('sloppy_output_unevaluated', '{' + ITEM + ',"unevaluatedProperties":false}');
+  Write('sloppy_output_error', '{' + ITEM + '}');
 end;
 
 initialization

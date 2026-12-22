@@ -99,6 +99,13 @@ type and size. A tool that reports a failure (`isError`) is told apart from a ca
 failed. **Cancel** stops a call in progress, and the Traffic tab has it all as it
 travelled.
 
+When the tool has an `outputSchema`, the `structuredContent` is checked against it (JSON
+Schema 2020-12), and the result starts with what does not match, each problem with its path
+and the keyword that failed. A missing `structuredContent` is a problem too; a result with
+`isError` is not checked. The `format` keyword is ignored. A schema that uses
+`unevaluatedProperties` or `$dynamicRef`, or that needs a `$ref` to another document for this
+result, is reported as not checked.
+
 Every call asks for progress: when the server reports it, a bar and its message appear
 under the buttons, and stay at the last step when the call ends. **Log level** asks the
 server for its log messages too, of that severity and up. They show as the tool runs,
@@ -143,8 +150,8 @@ row to go to the tool, resource or prompt it is about.
 | Warning | no description for a tool, a prompt or a parameter, a required parameter that is not among the properties, a tool both read only and destructive |
 | Info | no read-only or destructive hint, no instructions, no MIME type, an older protocol revision |
 
-Whether a tool's `structuredContent` matches its `outputSchema` is not checked: that
-takes calling the tool.
+Whether a tool answers what its `outputSchema` says takes calling it: see
+[Calling a tool](#calling-a-tool).
 
 ## Traffic
 
@@ -178,6 +185,7 @@ up, a transport failure.
 | `MCPExplorer.Content.pas` | turns contents, prompt messages and errors into text, with no VCL |
 | `MCPExplorer.UriTemplate.pas` | expands a URI template (RFC 6570), with no VCL: `ReadResource` takes the URI |
 | `MCPExplorer.ToolCall.pas` | the arguments and the result of a tool call as text, with no VCL |
+| `MCPExplorer.ResultCheck.pas` | the `structuredContent` against the `outputSchema`, with the validator of Neon and no VCL |
 | `MCPExplorer.Checks.pas` | the checks, with no VCL: one method per kind of item |
 | `MCPExplorer.Traffic.pas` | the traffic log, with no VCL: pairs answers to requests, filters, saves |
 

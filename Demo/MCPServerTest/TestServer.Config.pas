@@ -99,7 +99,7 @@ begin
       .SetDescription('A server to test MCP clients with')
       .SetInstructions(
         'Every tool, resource and prompt here exists to exercise one feature of an MCP client. The prefix of a tool ' +
-        'names the feature: slow, log, content, error, params, ask, change.')
+        'names the feature: slow, log, content, error, params, ask, change, sloppy.')
     .BackToMCP
     .Tools
       .RegisterClass(TSlowTools)
@@ -123,6 +123,7 @@ begin
     .BackToMCP;
 
   TParamTools.WriteOptionalSchema(LConfig.Tools);
+  TSloppyTools.WriteOutputSchemas(LConfig.Tools);
 
   if AOptions.PageSize > 0 then
     LConfig.Server.SetPageSize(AOptions.PageSize);

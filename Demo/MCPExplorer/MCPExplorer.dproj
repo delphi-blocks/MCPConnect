@@ -103,6 +103,7 @@
         <DCCReference Include="MCPExplorer.UriTemplate.pas"/>
         <DCCReference Include="MCPExplorer.ToolCall.pas"/>
         <DCCReference Include="MCPExplorer.ToolFields.pas"/>
+        <DCCReference Include="MCPExplorer.ResultCheck.pas"/>
         <DCCReference Include="MCPExplorer.Checks.pas"/>
         <DCCReference Include="MCPExplorer.Traffic.pas"/>
         <BuildConfiguration Include="Base">

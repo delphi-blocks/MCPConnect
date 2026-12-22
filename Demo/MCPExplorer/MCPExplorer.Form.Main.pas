@@ -345,6 +345,7 @@ uses
   MCPExplorer.Definitions,
   MCPExplorer.Describe,
   MCPExplorer.Frame.Field,
+  MCPExplorer.ResultCheck,
   MCPExplorer.ToolCall,
   MCPExplorer.UriTemplate;
 
@@ -1306,6 +1307,7 @@ end;
 procedure TfrmMain.actToolCallExecute(Sender: TObject);
 var
   LName, LLogLevel: string;
+  LTool: TMCPTool;
   LListener: TCallListener;
   LInvalid: TfraField;
   LArguments: TJSONObject;
@@ -1323,7 +1325,9 @@ begin
     end;
   end;
 
-  LName := FCallTool.Name;
+  // Another one may be selected during the call; the connection keeps this one until it ends
+  LTool := FCallTool;
+  LName := LTool.Name;
   try
     LArguments := TToolCall.Parse(memToolArguments.Text);
   except
@@ -1356,6 +1360,7 @@ begin
     procedure(AError: Exception)
     var
       LOutcome, LText: string;
+      LCheck: TResultCheck;
     begin
       try
         LOutcome := 'success';
@@ -1365,6 +1370,14 @@ begin
           if TToolCall.IsFailure(LResult) then
             LOutcome := 'the tool reported a failure (isError)';
           LText := TToolCall.Describe(LResult);
+
+          LCheck := TResultCheck.Run(LTool, LResult);
+          if LCheck.State = TResultCheckState.Differs then
+            LOutcome := 'success, but the result is not what the outputSchema says';
+          // First: the result may be long
+          if LCheck.State <> TResultCheckState.None then
+            LText := '--- outputSchema check ---' + sLineBreak + AdjustLineBreaks(LCheck.Text, tlbsCRLF) + sLineBreak +
+              sLineBreak + LText;
         end;
         ShowOutcome(memToolResult, LName, LOutcome, LText, LWatch.ElapsedMilliseconds, AError);
         ShowCallLog;

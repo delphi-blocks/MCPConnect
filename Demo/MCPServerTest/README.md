@@ -50,6 +50,11 @@ The prefix names the feature.
 | `change_tools` | adds or removes the tool `change_extra` (`tools/list_changed`) |
 | `change_counter` | adds one to `test://counter` (`resources/updated`) |
 | `sloppy_tool` | declared badly on purpose, for the Checks tab |
+| `sloppy_output_mismatch` | `structuredContent` with a wrong type, a value out of range and a missing member |
+| `sloppy_output_missing` | an `outputSchema`, but no `structuredContent` |
+| `sloppy_output_remote_ref` | an `outputSchema` that is a `$ref` to another document: it cannot be judged |
+| `sloppy_output_unevaluated` | an `outputSchema` with `unevaluatedProperties`; the result is right |
+| `sloppy_output_error` | an `outputSchema` and a result with `isError`: nothing to report |
 
 Good to know:
 

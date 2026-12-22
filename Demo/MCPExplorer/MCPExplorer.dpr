@@ -26,6 +26,7 @@ program MCPExplorer;
     * MCPExplorer.Content     turns what a call brought back into text.
     * MCPExplorer.UriTemplate expands the URI template of a resource.
     * MCPExplorer.ToolCall    the arguments and the result of a tool call, as text.
+    * MCPExplorer.ResultCheck compares the result of a tool with its outputSchema.
     * MCPExplorer.Checks      looks for mistakes in what the server declares.
     * MCPExplorer.Traffic     the events of TMCPClient.OnTrace, each answer paired to its
                               request.
@@ -53,6 +54,7 @@ uses
   MCPExplorer.UriTemplate in 'MCPExplorer.UriTemplate.pas',
   MCPExplorer.ToolCall in 'MCPExplorer.ToolCall.pas',
   MCPExplorer.ToolFields in 'MCPExplorer.ToolFields.pas',
+  MCPExplorer.ResultCheck in 'MCPExplorer.ResultCheck.pas',
   MCPExplorer.Checks in 'MCPExplorer.Checks.pas',
   MCPExplorer.Traffic in 'MCPExplorer.Traffic.pas';
 

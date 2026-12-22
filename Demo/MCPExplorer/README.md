@@ -7,15 +7,16 @@ server exposes:
 | Tab | What it shows |
 |---|---|
 | Server | name, version, negotiated protocol, handshake, capabilities, extensions, instructions |
-| Tools | every tool with its hints, its parameters and its definition as JSON |
+| Tools | every tool with its hints, its parameters and its definition as JSON, and a Call tab |
 | Resources | resources and resource templates, with URI, MIME type and definition |
 | Prompts | every prompt with its arguments and its definition |
 | Checks | mistakes in what the server declares |
 | Traffic | every message sent and received, with the HTTP status and headers or the server's stderr |
 | Log | connections, errors and the notifications a server sends on its own |
 
-It only discovers and lists: no tool is called, no resource is read. For those,
-and for MRTR and subscriptions, see the console demo in `Demo/MCPClient`.
+A tool is called only when you press Call. No resource is read and no prompt is
+expanded: for those, and for MRTR and subscriptions, see the console demo in
+`Demo/MCPClient`.
 
 ## Build
 
@@ -52,6 +53,23 @@ A tab caption tells how its list went: `Tools (8)`, `Tools (n/a)` when the
 server does not implement it, `Tools (error)` when the call failed. One failing
 list does not stop the others.
 
+## Calling a tool
+
+Select a tool and open its **Call** tab. The arguments are a JSON object, started for
+you from the `inputSchema`: the required parameters, and the optional ones that have
+a default. The others are named next to the buttons. Your changes are kept for each
+tool until you disconnect; **Reset** starts over.
+
+**Call** runs the tool for real, whatever its hints say. The result shows each content
+under its own title, then the `structuredContent`; images and other binaries only as
+type and size. A tool that reports a failure (`isError`) is told apart from a call that
+failed. **Cancel** stops a call in progress, and the Traffic tab has it all as it
+travelled.
+
+The explorer declares no capability to answer a tool that asks for input (MRTR). Such
+a tool refuses the call, or does without the answer: one that would ask for a
+confirmation may go ahead with none.
+
 ## Checks
 
 They run after every connection and refresh, on the lists already loaded: the server
@@ -87,6 +105,7 @@ up, a transport failure.
 | `MCPExplorer.Connection.pas` | the MCP half, with no VCL: `TMCPClient`, the two transports, the four lists, cancellation |
 | `MCPExplorer.Form.Main.pas/.dfm` | the UI. Every control is on the form at design time, none is created in code |
 | `MCPExplorer.Describe.pas` | turns a tool, a resource or a prompt into text |
+| `MCPExplorer.ToolCall.pas` | the arguments and the result of a tool call as text, with no VCL |
 | `MCPExplorer.Checks.pas` | the checks, with no VCL: one method per kind of item |
 | `MCPExplorer.Traffic.pas` | the traffic log, with no VCL: pairs answers to requests, filters, saves |
 

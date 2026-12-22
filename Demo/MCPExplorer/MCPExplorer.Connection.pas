@@ -14,7 +14,7 @@ interface
 {$SCOPEDENUMS ON}
 
 uses
-  System.SysUtils, System.Classes, System.SyncObjs,
+  System.SysUtils, System.Classes, System.SyncObjs, System.JSON,
 
   JRPC.Core,
 
@@ -147,12 +147,18 @@ type
     procedure Load;
 
     /// <summary>
+    ///   Calls a tool and waits for its answer. The caller owns the result; AArguments stay the
+    ///   caller's.
+    /// </summary>
+    function CallTool(const AName: string; AArguments: TJSONObject): TCallToolResult;
+
+    /// <summary>
     ///   Ends the connection, and the server process over stdio. Idempotent.
     /// </summary>
     procedure Close;
 
     /// <summary>
-    ///   Stops an Open or a Load in progress, which raises EMCPClientCancelledError. Any thread.
+    ///   Stops an Open, a Load or a CallTool in progress, which raises EMCPClientCancelledError. Any thread.
     /// </summary>
     /// <remarks>
     ///   Safe to repeat, and worth repeating until the work ends: TMCPClient.Cancel stops the calls
@@ -303,6 +309,12 @@ begin
   LoadSection(TExplorerSection.Resources, procedure begin FResources := FClient.ListResources end);
   LoadSection(TExplorerSection.Templates, procedure begin FTemplates := FClient.ListResourceTemplates end);
   LoadSection(TExplorerSection.Prompts, procedure begin FPrompts := FClient.ListPrompts end);
+end;
+
+function TExplorerConnection.CallTool(const AName: string; AArguments: TJSONObject): TCallToolResult;
+begin
+  FCancelled := False;
+  Result := FClient.CallTool(AName, AArguments);
 end;
 
 procedure TExplorerConnection.LoadSection(ASection: TExplorerSection; const AList: TProc);

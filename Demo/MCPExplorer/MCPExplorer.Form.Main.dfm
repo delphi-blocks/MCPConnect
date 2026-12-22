@@ -458,6 +458,93 @@ object frmMain: TfrmMain
               WordWrap = False
             end
           end
+          object tsToolCall: TTabSheet
+            Caption = 'Call'
+            ImageIndex = 2
+            object memToolArguments: TMemo
+              Left = 0
+              Top = 0
+              Width = 563
+              Height = 95
+              Align = alTop
+              Font.Charset = DEFAULT_CHARSET
+              Font.Color = clWindowText
+              Font.Height = -13
+              Font.Name = 'Consolas'
+              Font.Style = []
+              ParentFont = False
+              ReadOnly = True
+              ScrollBars = ssBoth
+              TabOrder = 0
+              WordWrap = False
+              OnChange = memToolArgumentsChange
+            end
+            object splToolCall: TSplitter
+              Left = 0
+              Top = 95
+              Width = 563
+              Height = 5
+              Cursor = crVSplit
+              Align = alTop
+              ResizeStyle = rsUpdate
+            end
+            object pnlToolCall: TPanel
+              Left = 0
+              Top = 100
+              Width = 563
+              Height = 35
+              Align = alTop
+              BevelOuter = bvNone
+              TabOrder = 1
+              DesignSize = (
+                563
+                35)
+              object lblToolLeftOut: TLabel
+                Left = 176
+                Top = 10
+                Width = 379
+                Height = 15
+                Anchors = [akLeft, akTop, akRight]
+                AutoSize = False
+                EllipsisPosition = epEndEllipsis
+                ParentShowHint = False
+                ShowHint = True
+              end
+              object btnToolCall: TButton
+                Left = 4
+                Top = 4
+                Width = 80
+                Height = 27
+                Action = actToolCall
+                TabOrder = 0
+              end
+              object btnToolReset: TButton
+                Left = 88
+                Top = 4
+                Width = 80
+                Height = 27
+                Action = actToolReset
+                TabOrder = 1
+              end
+            end
+            object memToolResult: TMemo
+              Left = 0
+              Top = 135
+              Width = 563
+              Height = 115
+              Align = alClient
+              Font.Charset = DEFAULT_CHARSET
+              Font.Color = clWindowText
+              Font.Height = -13
+              Font.Name = 'Consolas'
+              Font.Style = []
+              ParentFont = False
+              ReadOnly = True
+              ScrollBars = ssBoth
+              TabOrder = 2
+              WordWrap = False
+            end
+          end
         end
       end
     end
@@ -883,6 +970,14 @@ object frmMain: TfrmMain
     object actCancel: TAction
       Caption = 'Cancel'
       OnExecute = actCancelExecute
+    end
+    object actToolCall: TAction
+      Caption = 'Call'
+      OnExecute = actToolCallExecute
+    end
+    object actToolReset: TAction
+      Caption = 'Reset'
+      OnExecute = actToolResetExecute
     end
     object actTrafficClear: TAction
       Caption = 'Clear'

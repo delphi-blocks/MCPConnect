@@ -83,6 +83,7 @@
         </DCCReference>
         <DCCReference Include="MCPExplorer.Connection.pas"/>
         <DCCReference Include="MCPExplorer.Describe.pas"/>
+        <DCCReference Include="MCPExplorer.ToolCall.pas"/>
         <DCCReference Include="MCPExplorer.Checks.pas"/>
         <DCCReference Include="MCPExplorer.Traffic.pas"/>
         <BuildConfiguration Include="Base">

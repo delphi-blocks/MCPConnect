@@ -6,17 +6,19 @@ unit MCPExplorer.Form.Main;
 
   Everything that talks to the server goes through RunWork, which runs it on a
   worker thread and comes back to the main thread when it ends. One work runs at a
-  time, and the lists on screen are cleared before it starts, so the worker can
-  replace the connection's lists without the form looking at them.
+  time. One that replaces the connection's lists clears them on screen before it
+  starts, so the form never looks at them meanwhile; a tool call leaves them alone.
 }
 
 interface
 
 uses
-  System.SysUtils, System.Classes, System.Actions,
+  System.SysUtils, System.Classes, System.Actions, System.Generics.Collections,
   Vcl.Controls, Vcl.Forms, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.ComCtrls, Vcl.ActnList, Vcl.Dialogs,
 
   MCPConnect.Client,
+  MCPConnect.MCP.Types.Tool,
+  MCPConnect.MCP.Types.Tools,
 
   MCPExplorer.Connection,
   MCPExplorer.Traffic;
@@ -74,6 +76,14 @@ type
     lvToolParams: TListView;
     tsToolJSON: TTabSheet;
     memToolJSON: TMemo;
+    tsToolCall: TTabSheet;
+    memToolArguments: TMemo;
+    splToolCall: TSplitter;
+    pnlToolCall: TPanel;
+    lblToolLeftOut: TLabel;
+    btnToolCall: TButton;
+    btnToolReset: TButton;
+    memToolResult: TMemo;
     tsResources: TTabSheet;
     lvResources: TListView;
     splResources: TSplitter;
@@ -114,6 +124,8 @@ type
     actDisconnect: TAction;
     actRefresh: TAction;
     actCancel: TAction;
+    actToolCall: TAction;
+    actToolReset: TAction;
     actTrafficClear: TAction;
     actTrafficSave: TAction;
     dlgCommand: TOpenDialog;
@@ -129,6 +141,9 @@ type
     procedure actCancelExecute(Sender: TObject);
     procedure tmrCancelTimer(Sender: TObject);
     procedure lvToolsSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
+    procedure memToolArgumentsChange(Sender: TObject);
+    procedure actToolCallExecute(Sender: TObject);
+    procedure actToolResetExecute(Sender: TObject);
     procedure lvResourcesSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
     procedure lvPromptsSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
     procedure lvChecksCustomDrawItem(Sender: TCustomListView; Item: TListItem; State: TCustomDrawState;
@@ -150,6 +165,17 @@ type
     FTraffic: TTrafficLog;
 
     /// <summary>
+    ///   The tool in the Call tab, nil when there is none. Owned by the connection.
+    /// </summary>
+    FCallTool: TMCPTool;
+
+    /// <summary>
+    ///   The arguments the user has edited, by tool name: they are there again when the tool is
+    ///   selected again.
+    /// </summary>
+    FArguments: TDictionary<string, string>;
+
+    /// <summary>
     ///   The number of the traffic entry in the details, 0 when there is none.
     /// </summary>
     FTrafficShown: Integer;
@@ -163,6 +189,9 @@ type
     procedure SetStatus(const AText: string);
     procedure Log(const AMessage: string);
     procedure ReportError(const AAction: string; AError: Exception);
+
+    procedure SetCallTool(ATool: TMCPTool);
+    procedure ShowCallResult(const AName: string; AResult: TCallToolResult; AElapsedMs: Int64; AError: Exception);
 
     procedure Trace(const AEvent: TMCPTraceEvent);
     procedure ShowTraffic;
@@ -187,17 +216,17 @@ implementation
 {$R *.dfm}
 
 uses
-  Winapi.Windows, Winapi.Messages, System.Diagnostics, Vcl.Graphics,
+  Winapi.Windows, Winapi.Messages, System.Diagnostics, System.JSON, Vcl.Graphics,
 
   Neon.Core.Nullables,
 
   MCPConnect.MCP.Types.Base,
-  MCPConnect.MCP.Types.Tool,
   MCPConnect.MCP.Types.Resources,
   MCPConnect.MCP.Types.Prompts,
 
   MCPExplorer.Checks,
-  MCPExplorer.Describe;
+  MCPExplorer.Describe,
+  MCPExplorer.ToolCall;
 
 const
   NOT_DECLARED = 'not declared';
@@ -250,6 +279,7 @@ end;
 procedure TfrmMain.FormCreate(Sender: TObject);
 begin
   FTraffic := TTrafficLog.Create;
+  FArguments := TDictionary<string, string>.Create;
   ShowTraffic;
   UpdateControls;
   SetStatus('Not connected');
@@ -260,6 +290,7 @@ begin
   // FormCloseQuery has already ended the work and the connection
   FWorker.Free;
   FConnection.Free;
+  FArguments.Free;
   FTraffic.Free;
 end;
 
@@ -335,6 +366,10 @@ begin
   actRefresh.Enabled := LIdle and LConnected;
   actCancel.Enabled := FBusy and not FClosing;
 
+  actToolCall.Enabled := LIdle and LConnected and Assigned(FCallTool);
+  actToolReset.Enabled := Assigned(FCallTool);
+  memToolArguments.ReadOnly := not Assigned(FCallTool);
+
   // What the connection was opened with stays readable, not editable
   pcTransport.Enabled := actConnect.Enabled;
   cbbProtocol.Enabled := actConnect.Enabled;
@@ -409,6 +444,8 @@ end;
 procedure TfrmMain.actConnectExecute(Sender: TObject);
 begin
   ClearViews;
+  // Another server may have a tool of the same name
+  FArguments.Clear;
   FConnection := TExplorerConnection.Create(ReadSettings, Log, Trace);
 
   RunWork('Connecting...',
@@ -481,6 +518,7 @@ begin
   memToolInfo.Clear;
   lvToolParams.Items.Clear;
   memToolJSON.Clear;
+  SetCallTool(nil);
 
   lvResources.Items.Clear;
   memResourceInfo.Clear;
@@ -725,6 +763,7 @@ begin
   LTool := TMCPTool(Item.Data);
   memToolInfo.Text := TDescribe.Tool(LTool);
   memToolJSON.Text := TDescribe.Definition(LTool);
+  SetCallTool(LTool);
 
   lvToolParams.Items.BeginUpdate;
   try
@@ -735,6 +774,110 @@ begin
   finally
     lvToolParams.Items.EndUpdate;
   end;
+end;
+
+procedure TfrmMain.SetCallTool(ATool: TMCPTool);
+var
+  LText, LLeftOut: string;
+begin
+  LText := '';
+  LLeftOut := '';
+  if Assigned(ATool) then
+  begin
+    if not FArguments.TryGetValue(ATool.Name, LText) then
+      LText := TToolCall.Template(ATool);
+    LLeftOut := TToolCall.LeftOut(ATool);
+    if LLeftOut <> '' then
+      LLeftOut := 'Optional: ' + LLeftOut;
+  end;
+
+  // No tool while the text is replaced: that is not the user editing
+  FCallTool := nil;
+  memToolArguments.Text := LText;
+  FCallTool := ATool;
+
+  lblToolLeftOut.Caption := LLeftOut.Replace('&', '&&');
+  lblToolLeftOut.Hint := LLeftOut;
+  memToolResult.Clear;
+  UpdateControls;
+end;
+
+procedure TfrmMain.memToolArgumentsChange(Sender: TObject);
+begin
+  if Assigned(FCallTool) then
+    FArguments.AddOrSetValue(FCallTool.Name, memToolArguments.Text);
+end;
+
+procedure TfrmMain.actToolResetExecute(Sender: TObject);
+begin
+  FArguments.Remove(FCallTool.Name);
+  SetCallTool(FCallTool);
+end;
+
+procedure TfrmMain.actToolCallExecute(Sender: TObject);
+var
+  LName: string;
+  LArguments: TJSONObject;
+  LResult: TCallToolResult;
+  LWatch: TStopwatch;
+begin
+  LName := FCallTool.Name;
+  try
+    LArguments := TToolCall.Parse(memToolArguments.Text);
+  except
+    on E: EJSONException do
+    begin
+      memToolResult.Text := 'Not called. ' + AdjustLineBreaks(E.Message, tlbsCRLF);
+      memToolArguments.SetFocus;
+      Exit;
+    end;
+  end;
+
+  memToolResult.Clear;
+  LResult := nil;
+  LWatch := TStopwatch.StartNew;
+
+  RunWork(Format('Calling %s...', [LName]),
+    procedure
+    begin
+      LResult := FConnection.CallTool(LName, LArguments);
+    end,
+    procedure(AError: Exception)
+    begin
+      try
+        ShowCallResult(LName, LResult, LWatch.ElapsedMilliseconds, AError);
+      finally
+        LResult.Free;
+        LArguments.Free;
+      end;
+    end);
+end;
+
+procedure TfrmMain.ShowCallResult(const AName: string; AResult: TCallToolResult; AElapsedMs: Int64; AError: Exception);
+var
+  LOutcome, LText: string;
+begin
+  LText := '';
+  if AError is EMCPClientCancelledError then
+    LOutcome := 'cancelled'
+  else if Assigned(AError) then
+  begin
+    LOutcome := 'the call failed';
+    LText := TToolCall.DescribeError(AError);
+  end
+  else
+  begin
+    LOutcome := 'success';
+    if TToolCall.IsFailure(AResult) then
+      LOutcome := 'the tool reported a failure (isError)';
+    LText := TToolCall.Describe(AResult);
+  end;
+
+  // It names the tool: another one may have been selected meanwhile
+  LOutcome := Format('%s: %s, %d ms', [AName, LOutcome, AElapsedMs]);
+  memToolResult.Text := LOutcome + sLineBreak + sLineBreak + LText;
+  Log(LOutcome);
+  SetStatus(LOutcome);
 end;
 
 procedure TfrmMain.lvResourcesSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);

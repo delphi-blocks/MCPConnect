@@ -1,0 +1,39 @@
+program MCPExplorer;
+
+{
+  ==============================================================================
+   MCPConnect demo - MCP Explorer, a VCL client
+  ==============================================================================
+
+  Connects to any MCP server, over Streamable HTTP or by launching a stdio one,
+  and shows what it exposes: identity, capabilities, instructions, tools,
+  resources, resource templates and prompts.
+
+    * MCPExplorer.Form.Main   the UI. Every control is on the form at design time:
+                              open it in the Form Designer to change the layout.
+    * MCPExplorer.Connection  the MCP half: TMCPClient, its transports and the lists.
+                              No VCL in it, so it is the unit to read (or to reuse).
+    * MCPExplorer.Describe    turns a tool, a resource or a prompt into text.
+
+  Nothing is executed on the server: the explorer only discovers and lists.
+
+  The project compiles the MCPConnect units straight from ..\..\Source, so there
+  is no package to install. See README.md.
+}
+
+uses
+  Vcl.Forms,
+  MCPExplorer.Form.Main in 'MCPExplorer.Form.Main.pas' {frmMain},
+  MCPExplorer.Connection in 'MCPExplorer.Connection.pas',
+  MCPExplorer.Describe in 'MCPExplorer.Describe.pas';
+
+{$R *.res}
+
+begin
+  ReportMemoryLeaksOnShutdown := True;
+  Application.Initialize;
+  Application.MainFormOnTaskbar := True;
+  Application.Title := 'MCP Explorer';
+  Application.CreateForm(TfrmMain, frmMain);
+  Application.Run;
+end.

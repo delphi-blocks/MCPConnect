@@ -1,0 +1,381 @@
+unit MCPExplorer.Connection;
+
+{
+  The MCP half of the explorer: one connection to one server and what the server
+  exposes. There is no VCL here.
+
+  Open, Load and Close block on the server, so the form runs them on a worker
+  thread. Cancel is the one method meant to be called from another thread while
+  they run. The lists are replaced by Load: read them only when no work is running.
+}
+
+interface
+
+{$SCOPEDENUMS ON}
+
+uses
+  System.SysUtils, System.Classes, System.SyncObjs,
+
+  JRPC.Core,
+
+  MCPConnect.Client,
+  MCPConnect.MCP.Types.Tools,
+  MCPConnect.MCP.Types.Resources,
+  MCPConnect.MCP.Types.Prompts;
+
+type
+  TExplorerTransport = (HTTP, Stdio);
+
+  /// <summary>
+  ///   How to reach the server. Only the fields of the chosen transport are read.
+  /// </summary>
+  TExplorerSettings = record
+    Transport: TExplorerTransport;
+    Protocol: TMCPClientProtocol;
+
+    /// <summary>
+    ///   Milliseconds one request may take; 0 waits forever.
+    /// </summary>
+    Timeout: Cardinal;
+
+    URL: string;
+    Token: string;
+
+    /// <summary>
+    ///   Extra HTTP headers, one "Name=Value" each.
+    /// </summary>
+    Headers: TArray<string>;
+
+    Command: string;
+
+    /// <summary>
+    ///   The arguments of Command, one each and unquoted: the transport quotes them.
+    /// </summary>
+    Arguments: TArray<string>;
+
+    /// <summary>
+    ///   "NAME=value" entries laid over this process's environment.
+    /// </summary>
+    Environment: TArray<string>;
+
+    WorkingDir: string;
+  end;
+
+  TExplorerSection = (Tools, Resources, Templates, Prompts);
+
+  TExplorerSectionState = (
+    /// <summary>
+    ///   Not asked for yet.
+    /// </summary>
+    Pending,
+
+    /// <summary>
+    ///   The server answered: the list is complete, and may be empty.
+    /// </summary>
+    Loaded,
+
+    /// <summary>
+    ///   The server does not implement the list method.
+    /// </summary>
+    Unsupported,
+
+    /// <summary>
+    ///   The call failed: SectionError says why.
+    /// </summary>
+    Failed);
+
+  /// <summary>
+  ///   Called with a line for the log, from whatever thread produced it.
+  /// </summary>
+  TExplorerLogProc = reference to procedure(const AMessage: string);
+
+  TExplorerConnection = class
+  private const
+    /// <summary>
+    ///   Milliseconds a stdio server is given to exit by itself when the connection closes.
+    /// </summary>
+    STDIO_CLOSE_TIMEOUT = 2000;
+
+    SECTION_METHODS: array[TExplorerSection] of string =
+      ('tools/list', 'resources/list', 'resources/templates/list', 'prompts/list');
+  private
+    FSettings: TExplorerSettings;
+    FClient: TMCPClient;
+    FClientLock: TCriticalSection;
+    FCancelled: Boolean;
+    FOnLog: TExplorerLogProc;
+    FTools: TMCPTools;
+    FResources: TMCPResources;
+    FTemplates: TMCPTemplates;
+    FPrompts: TMCPPrompts;
+    FStates: array[TExplorerSection] of TExplorerSectionState;
+    FErrors: array[TExplorerSection] of string;
+
+    function CreateClient: TMCPClient;
+    function CreateHTTPClient: TMCPClient;
+    function CreateStdioClient: TMCPClient;
+    procedure HandleNotification(const ANotification: TJRPCNotification);
+    procedure Log(const AMessage: string);
+    procedure CheckCancelled;
+    procedure ClearLists;
+    procedure LoadSection(ASection: TExplorerSection; const AList: TProc);
+
+    function GetSectionState(ASection: TExplorerSection): TExplorerSectionState;
+    function GetSectionError(ASection: TExplorerSection): string;
+  public
+    constructor Create(const ASettings: TExplorerSettings; const AOnLog: TExplorerLogProc);
+    destructor Destroy; override;
+
+    /// <summary>
+    ///   Reaches the server (launching it, over stdio), connects and loads the lists. When it raises
+    ///   the connection is already closed.
+    /// </summary>
+    procedure Open;
+
+    /// <summary>
+    ///   Asks for the four lists again.
+    /// </summary>
+    /// <remarks>
+    ///   A list that fails does not stop the others: its state and error are kept per section, since
+    ///   a server with one broken list is exactly what an explorer is for. Only Cancel raises.
+    /// </remarks>
+    procedure Load;
+
+    /// <summary>
+    ///   Ends the connection, and the server process over stdio. Idempotent.
+    /// </summary>
+    procedure Close;
+
+    /// <summary>
+    ///   Stops an Open or a Load in progress, which raises EMCPClientCancelledError. Any thread.
+    /// </summary>
+    /// <remarks>
+    ///   Safe to repeat, and worth repeating until the work ends: TMCPClient.Cancel stops the calls
+    ///   already waiting for an answer, so one that was just about to be sent escapes it.
+    /// </remarks>
+    procedure Cancel;
+
+    /// <summary>
+    ///   The connected client: its server info, capabilities and protocol version. Nil when closed.
+    /// </summary>
+    property Client: TMCPClient read FClient;
+
+    property Settings: TExplorerSettings read FSettings;
+    property Tools: TMCPTools read FTools;
+    property Resources: TMCPResources read FResources;
+    property Templates: TMCPTemplates read FTemplates;
+    property Prompts: TMCPPrompts read FPrompts;
+    property SectionState[ASection: TExplorerSection]: TExplorerSectionState read GetSectionState;
+    property SectionError[ASection: TExplorerSection]: string read GetSectionError;
+  end;
+
+implementation
+
+uses
+  JRPC.Client,
+  JRPC.Connection,
+
+  MCPConnect.Client.Transport.HTTP,
+  MCPConnect.Client.Transport.Stdio;
+
+{ TExplorerConnection }
+
+constructor TExplorerConnection.Create(const ASettings: TExplorerSettings; const AOnLog: TExplorerLogProc);
+begin
+  inherited Create;
+  FClientLock := TCriticalSection.Create;
+  FSettings := ASettings;
+  FOnLog := AOnLog;
+end;
+
+destructor TExplorerConnection.Destroy;
+begin
+  Close;
+  FClientLock.Free;
+  inherited;
+end;
+
+procedure TExplorerConnection.Log(const AMessage: string);
+begin
+  if Assigned(FOnLog) then
+    FOnLog(AMessage);
+end;
+
+function TExplorerConnection.CreateHTTPClient: TMCPClient;
+var
+  LHTTP: TMCPHTTPTransport;
+  LTransport: IJRPCStreamingTransport;
+  LHeader: string;
+begin
+  LHTTP := TMCPHTTPTransport.Create(FSettings.URL, FSettings.Token, FSettings.Timeout);
+  // Reference counted: the interface owns it from here
+  LTransport := LHTTP;
+
+  for LHeader in FSettings.Headers do
+    LHTTP.Headers.Add(LHeader);
+
+  Result := TMCPClient.Create(LTransport);
+end;
+
+function TExplorerConnection.CreateStdioClient: TMCPClient;
+var
+  LStdio: TMCPStdioTransport;
+  LTransport: IJRPCMessageTransport;
+  LEnvironment: TStringList;
+begin
+  LEnvironment := TStringList.Create;
+  try
+    LEnvironment.AddStrings(FSettings.Environment);
+    // The server process starts here
+    LStdio := TMCPStdioTransport.Create(FSettings.Command, FSettings.Arguments, LEnvironment, FSettings.WorkingDir);
+    LTransport := LStdio;
+  finally
+    LEnvironment.Free;
+  end;
+  LStdio.CloseTimeout := STDIO_CLOSE_TIMEOUT;
+
+  Result := TMCPClient.Create(LTransport);
+  // Over HTTP the timeout belongs to the transport, over stdio to the client
+  Result.CallTimeout := FSettings.Timeout;
+end;
+
+function TExplorerConnection.CreateClient: TMCPClient;
+begin
+  if FSettings.Transport = TExplorerTransport.Stdio then
+    Result := CreateStdioClient
+  else
+    Result := CreateHTTPClient;
+
+  Result.Protocol := FSettings.Protocol;
+  Result.OnNotification := HandleNotification;
+end;
+
+procedure TExplorerConnection.HandleNotification(const ANotification: TJRPCNotification);
+begin
+  // A pre-2026 stdio server announces list changes this way, without being asked
+  Log('Notification: ' + ANotification.ToJson);
+end;
+
+procedure TExplorerConnection.Open;
+var
+  LClient: TMCPClient;
+begin
+  Close;
+  FCancelled := False;
+
+  LClient := CreateClient;
+  FClientLock.Enter;
+  try
+    FClient := LClient;
+  finally
+    FClientLock.Leave;
+  end;
+
+  try
+    CheckCancelled;
+    FClient.Connect;
+    Log(Format('Connected to %s %s, protocol %s',
+      [FClient.ServerInfo.Name, FClient.ServerInfo.Version, FClient.ProtocolVersion]));
+    Load;
+  except
+    Close;
+    raise;
+  end;
+end;
+
+procedure TExplorerConnection.Load;
+begin
+  FCancelled := False;
+  ClearLists;
+
+  // The capabilities could tell which lists to ask for, but servers get them wrong: asking is
+  // cheap, and "method not found" is a clear answer.
+  LoadSection(TExplorerSection.Tools, procedure begin FTools := FClient.ListTools end);
+  LoadSection(TExplorerSection.Resources, procedure begin FResources := FClient.ListResources end);
+  LoadSection(TExplorerSection.Templates, procedure begin FTemplates := FClient.ListResourceTemplates end);
+  LoadSection(TExplorerSection.Prompts, procedure begin FPrompts := FClient.ListPrompts end);
+end;
+
+procedure TExplorerConnection.LoadSection(ASection: TExplorerSection; const AList: TProc);
+begin
+  CheckCancelled;
+  try
+    AList();
+    FStates[ASection] := TExplorerSectionState.Loaded;
+  except
+    on E: EMCPClientCancelledError do
+      raise;
+    on E: Exception do
+    begin
+      if (E is EJRPCRemoteError) and (EJRPCRemoteError(E).Code = JRPC_METHOD_NOT_FOUND) then
+        FStates[ASection] := TExplorerSectionState.Unsupported
+      else
+        FStates[ASection] := TExplorerSectionState.Failed;
+      FErrors[ASection] := E.Message;
+      Log(Format('%s: %s', [SECTION_METHODS[ASection], E.Message]));
+    end;
+  end;
+end;
+
+procedure TExplorerConnection.ClearLists;
+var
+  LSection: TExplorerSection;
+begin
+  FreeAndNil(FTools);
+  FreeAndNil(FResources);
+  FreeAndNil(FTemplates);
+  FreeAndNil(FPrompts);
+
+  for LSection := Low(TExplorerSection) to High(TExplorerSection) do
+  begin
+    FStates[LSection] := TExplorerSectionState.Pending;
+    FErrors[LSection] := '';
+  end;
+end;
+
+procedure TExplorerConnection.Close;
+var
+  LClient: TMCPClient;
+begin
+  ClearLists;
+
+  // Taken out under the lock, freed outside it: freeing waits for the server to go
+  FClientLock.Enter;
+  try
+    LClient := FClient;
+    FClient := nil;
+  finally
+    FClientLock.Leave;
+  end;
+  LClient.Free;
+end;
+
+procedure TExplorerConnection.Cancel;
+begin
+  FClientLock.Enter;
+  try
+    FCancelled := True;
+    if Assigned(FClient) then
+      FClient.Cancel;
+  finally
+    FClientLock.Leave;
+  end;
+end;
+
+procedure TExplorerConnection.CheckCancelled;
+begin
+  if FCancelled then
+    raise EMCPClientCancelledError.Create('Cancelled');
+end;
+
+function TExplorerConnection.GetSectionState(ASection: TExplorerSection): TExplorerSectionState;
+begin
+  Result := FStates[ASection];
+end;
+
+function TExplorerConnection.GetSectionError(ASection: TExplorerSection): string;
+begin
+  Result := FErrors[ASection];
+end;
+
+end.

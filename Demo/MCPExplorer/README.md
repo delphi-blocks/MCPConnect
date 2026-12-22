@@ -8,14 +8,14 @@ server exposes:
 |---|---|
 | Server | name, version, negotiated protocol, handshake, capabilities, extensions, instructions |
 | Tools | every tool with its hints, its parameters and its definition as JSON, and a Call tab |
-| Resources | resources and resource templates, with URI, MIME type and definition |
-| Prompts | every prompt with its arguments and its definition |
+| Resources | resources and resource templates, with URI, MIME type and definition, and a Read tab |
+| Prompts | every prompt with its arguments and its definition, and a Get tab |
 | Checks | mistakes in what the server declares |
 | Traffic | every message sent and received, with the HTTP status and headers or the server's stderr |
 | Log | connections, errors and the notifications a server sends on its own |
 
-A tool is called only when you press Call. No resource is read and no prompt is
-expanded: for those, and for MRTR and subscriptions, see the console demo in
+A tool is called, a resource read and a prompt expanded only when you press Call,
+Read or Get. For MRTR, subscriptions and completion see the console demo in
 `Demo/MCPClient`.
 
 ## Build
@@ -70,6 +70,25 @@ The explorer declares no capability to answer a tool that asks for input (MRTR).
 a tool refuses the call, or does without the answer: one that would ask for a
 confirmation may go ahead with none.
 
+## Reading a resource
+
+Select a resource and open its **Read** tab. A template has a row for each
+placeholder, and the URI next to the buttons follows as you type; a placeholder left
+blank leaves nothing behind (RFC 6570). Each content is shown under its URI, with the
+time it may be cached for when the server gives one. Binaries are shown as type and
+size, and PNG, JPEG, GIF and BMP images as a preview too.
+
+**Save** writes the content to a file: a binary one decoded, a text one as UTF-8. It
+is off for a resource with several contents, which has no single file.
+
+## Getting a prompt
+
+Select a prompt, open its **Get** tab, type the arguments and press **Get**: the
+messages come under the role that says each. An argument left blank is not sent, not
+even a required one, so you can see how the server refuses it.
+
+What you type is kept for each template and prompt until you disconnect.
+
 ## Checks
 
 They run after every connection and refresh, on the lists already loaded: the server
@@ -105,6 +124,8 @@ up, a transport failure.
 | `MCPExplorer.Connection.pas` | the MCP half, with no VCL: `TMCPClient`, the two transports, the four lists, cancellation |
 | `MCPExplorer.Form.Main.pas/.dfm` | the UI. Every control is on the form at design time, none is created in code |
 | `MCPExplorer.Describe.pas` | turns a tool, a resource or a prompt into text |
+| `MCPExplorer.Content.pas` | turns contents, prompt messages and errors into text, with no VCL |
+| `MCPExplorer.UriTemplate.pas` | expands a URI template (RFC 6570), with no VCL: `ReadResource` takes the URI |
 | `MCPExplorer.ToolCall.pas` | the arguments and the result of a tool call as text, with no VCL |
 | `MCPExplorer.Checks.pas` | the checks, with no VCL: one method per kind of item |
 | `MCPExplorer.Traffic.pas` | the traffic log, with no VCL: pairs answers to requests, filters, saves |

@@ -153,12 +153,23 @@ type
     function CallTool(const AName: string; AArguments: TJSONObject): TCallToolResult;
 
     /// <summary>
+    ///   Reads a resource and waits for its contents. AUri is a URI, not a template. The caller owns
+    ///   the result.
+    /// </summary>
+    function ReadResource(const AUri: string): TReadResourceResult;
+
+    /// <summary>
+    ///   Gets the messages of a prompt. The caller owns the result; AArguments stay the caller's.
+    /// </summary>
+    function GetPrompt(const AName: string; AArguments: TJSONObject): TGetPromptResult;
+
+    /// <summary>
     ///   Ends the connection, and the server process over stdio. Idempotent.
     /// </summary>
     procedure Close;
 
     /// <summary>
-    ///   Stops an Open, a Load or a CallTool in progress, which raises EMCPClientCancelledError. Any thread.
+    ///   Stops an Open, a Load or a call in progress, which raises EMCPClientCancelledError. Any thread.
     /// </summary>
     /// <remarks>
     ///   Safe to repeat, and worth repeating until the work ends: TMCPClient.Cancel stops the calls
@@ -315,6 +326,18 @@ function TExplorerConnection.CallTool(const AName: string; AArguments: TJSONObje
 begin
   FCancelled := False;
   Result := FClient.CallTool(AName, AArguments);
+end;
+
+function TExplorerConnection.ReadResource(const AUri: string): TReadResourceResult;
+begin
+  FCancelled := False;
+  Result := FClient.ReadResource(AUri);
+end;
+
+function TExplorerConnection.GetPrompt(const AName: string; AArguments: TJSONObject): TGetPromptResult;
+begin
+  FCancelled := False;
+  Result := FClient.GetPrompt(AName, AArguments);
 end;
 
 procedure TExplorerConnection.LoadSection(ASection: TExplorerSection; const AList: TProc);

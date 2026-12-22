@@ -7,7 +7,8 @@ unit MCPExplorer.Form.Main;
   Everything that talks to the server goes through RunWork, which runs it on a
   worker thread and comes back to the main thread when it ends. One work runs at a
   time. One that replaces the connection's lists clears them on screen before it
-  starts, so the form never looks at them meanwhile; a tool call leaves them alone.
+  starts, so the form never looks at them meanwhile; calling a tool, reading a
+  resource and getting a prompt leave them alone.
 }
 
 interface
@@ -15,10 +16,13 @@ interface
 uses
   System.SysUtils, System.Classes, System.Actions, System.Generics.Collections,
   Vcl.Controls, Vcl.Forms, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.ComCtrls, Vcl.ActnList, Vcl.Dialogs,
+  Vcl.Grids, Vcl.ValEdit,
 
   MCPConnect.Client,
   MCPConnect.MCP.Types.Tool,
   MCPConnect.MCP.Types.Tools,
+  MCPConnect.MCP.Types.Resources,
+  MCPConnect.MCP.Types.Prompts,
 
   MCPExplorer.Connection,
   MCPExplorer.Traffic;
@@ -93,6 +97,14 @@ type
     pcResource: TPageControl;
     tsResourceJSON: TTabSheet;
     memResourceJSON: TMemo;
+    tsResourceRead: TTabSheet;
+    vleTemplate: TValueListEditor;
+    pnlResourceRead: TPanel;
+    btnResourceRead: TButton;
+    btnResourceSave: TButton;
+    edtResourceUri: TEdit;
+    memResourceResult: TMemo;
+    imgResource: TImage;
     tsPrompts: TTabSheet;
     lvPrompts: TListView;
     splPrompts: TSplitter;
@@ -104,6 +116,12 @@ type
     lvPromptArgs: TListView;
     tsPromptJSON: TTabSheet;
     memPromptJSON: TMemo;
+    tsPromptGet: TTabSheet;
+    vlePrompt: TValueListEditor;
+    pnlPromptGet: TPanel;
+    lblPromptRequired: TLabel;
+    btnPromptGet: TButton;
+    memPromptResult: TMemo;
     tsChecks: TTabSheet;
     lvChecks: TListView;
     tsTraffic: TTabSheet;
@@ -126,9 +144,13 @@ type
     actCancel: TAction;
     actToolCall: TAction;
     actToolReset: TAction;
+    actResourceRead: TAction;
+    actResourceSave: TAction;
+    actPromptGet: TAction;
     actTrafficClear: TAction;
     actTrafficSave: TAction;
     dlgCommand: TOpenDialog;
+    dlgResource: TSaveDialog;
     dlgTraffic: TSaveDialog;
     tmrCancel: TTimer;
     procedure FormCreate(Sender: TObject);
@@ -145,7 +167,12 @@ type
     procedure actToolCallExecute(Sender: TObject);
     procedure actToolResetExecute(Sender: TObject);
     procedure lvResourcesSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
+    procedure vleTemplateStringsChange(Sender: TObject);
+    procedure actResourceReadExecute(Sender: TObject);
+    procedure actResourceSaveExecute(Sender: TObject);
     procedure lvPromptsSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
+    procedure vlePromptStringsChange(Sender: TObject);
+    procedure actPromptGetExecute(Sender: TObject);
     procedure lvChecksCustomDrawItem(Sender: TCustomListView; Item: TListItem; State: TCustomDrawState;
       var DefaultDraw: Boolean);
     procedure lvChecksDblClick(Sender: TObject);
@@ -170,8 +197,23 @@ type
     FCallTool: TMCPTool;
 
     /// <summary>
-    ///   The arguments the user has edited, by tool name: they are there again when the tool is
-    ///   selected again.
+    ///   The resource or the template in the Read tab, nil when there is none. Owned by the connection.
+    /// </summary>
+    FResource: TObject;
+
+    /// <summary>
+    ///   The contents in the Read tab, which Save writes; nil when there are none. Owned here.
+    /// </summary>
+    FContents: TReadResourceResult;
+
+    /// <summary>
+    ///   The prompt in the Get tab, nil when there is none. Owned by the connection.
+    /// </summary>
+    FPrompt: TMCPPrompt;
+
+    /// <summary>
+    ///   What the user has typed for a tool, a template or a prompt, by EditKey: it is there again when
+    ///   the item is selected again.
     /// </summary>
     FArguments: TDictionary<string, string>;
 
@@ -191,7 +233,12 @@ type
     procedure ReportError(const AAction: string; AError: Exception);
 
     procedure SetCallTool(ATool: TMCPTool);
-    procedure ShowCallResult(const AName: string; AResult: TCallToolResult; AElapsedMs: Int64; AError: Exception);
+    procedure SetResource(AItem: TObject);
+    procedure SetPrompt(APrompt: TMCPPrompt);
+    procedure FillEditor(AEditor: TValueListEditor; const AKey: string; const ANames: TArray<string>);
+
+    procedure ShowOutcome(AMemo: TMemo; const AName, AOutcome, AText: string; AElapsedMs: Int64; AError: Exception);
+    procedure ShowContents(AContents: TReadResourceResult);
 
     procedure Trace(const AEvent: TMCPTraceEvent);
     procedure ShowTraffic;
@@ -216,17 +263,18 @@ implementation
 {$R *.dfm}
 
 uses
-  Winapi.Windows, Winapi.Messages, System.Diagnostics, System.JSON, Vcl.Graphics,
+  Winapi.Windows, Winapi.Messages, System.Diagnostics, System.JSON, System.Math, System.IOUtils,
+  Vcl.Graphics, Vcl.Imaging.pngimage, Vcl.Imaging.jpeg, Vcl.Imaging.GIFImg,
 
   Neon.Core.Nullables,
 
   MCPConnect.MCP.Types.Base,
-  MCPConnect.MCP.Types.Resources,
-  MCPConnect.MCP.Types.Prompts,
 
   MCPExplorer.Checks,
+  MCPExplorer.Content,
   MCPExplorer.Describe,
-  MCPExplorer.ToolCall;
+  MCPExplorer.ToolCall,
+  MCPExplorer.UriTemplate;
 
 const
   NOT_DECLARED = 'not declared';
@@ -268,6 +316,19 @@ begin
       Result := Result + [LLine.Trim];
 end;
 
+/// <summary>
+///   The key of AItem in what the user has typed: a tool and a prompt may share a name.
+/// </summary>
+function EditKey(AItem: TObject): string;
+begin
+  if AItem is TMCPTool then
+    Result := 'tool ' + TMCPTool(AItem).Name
+  else if AItem is TMCPPrompt then
+    Result := 'prompt ' + TMCPPrompt(AItem).Name
+  else
+    Result := 'template ' + (AItem as TMCPResourceTemplate).UriTemplate.GetValueOrDefault('');
+end;
+
 procedure SelectFirstItem(AListView: TListView);
 begin
   if AListView.Items.Count > 0 then
@@ -290,6 +351,7 @@ begin
   // FormCloseQuery has already ended the work and the connection
   FWorker.Free;
   FConnection.Free;
+  FContents.Free;
   FArguments.Free;
   FTraffic.Free;
 end;
@@ -370,6 +432,11 @@ begin
   actToolReset.Enabled := Assigned(FCallTool);
   memToolArguments.ReadOnly := not Assigned(FCallTool);
 
+  actResourceRead.Enabled := LIdle and LConnected and Assigned(FResource);
+  // One file for one content: a resource with several has no single file to be saved as
+  actResourceSave.Enabled := Assigned(FContents) and (FContents.Contents.Count = 1);
+  actPromptGet.Enabled := LIdle and LConnected and Assigned(FPrompt);
+
   // What the connection was opened with stays readable, not editable
   pcTransport.Enabled := actConnect.Enabled;
   cbbProtocol.Enabled := actConnect.Enabled;
@@ -444,7 +511,7 @@ end;
 procedure TfrmMain.actConnectExecute(Sender: TObject);
 begin
   ClearViews;
-  // Another server may have a tool of the same name
+  // Another server may have a tool or a prompt of the same name
   FArguments.Clear;
   FConnection := TExplorerConnection.Create(ReadSettings, Log, Trace);
 
@@ -523,11 +590,13 @@ begin
   lvResources.Items.Clear;
   memResourceInfo.Clear;
   memResourceJSON.Clear;
+  SetResource(nil);
 
   lvPrompts.Items.Clear;
   memPromptInfo.Clear;
   lvPromptArgs.Items.Clear;
   memPromptJSON.Clear;
+  SetPrompt(nil);
 
   tsTools.Caption := 'Tools';
   tsResources.Caption := 'Resources';
@@ -784,7 +853,7 @@ begin
   LLeftOut := '';
   if Assigned(ATool) then
   begin
-    if not FArguments.TryGetValue(ATool.Name, LText) then
+    if not FArguments.TryGetValue(EditKey(ATool), LText) then
       LText := TToolCall.Template(ATool);
     LLeftOut := TToolCall.LeftOut(ATool);
     if LLeftOut <> '' then
@@ -805,12 +874,12 @@ end;
 procedure TfrmMain.memToolArgumentsChange(Sender: TObject);
 begin
   if Assigned(FCallTool) then
-    FArguments.AddOrSetValue(FCallTool.Name, memToolArguments.Text);
+    FArguments.AddOrSetValue(EditKey(FCallTool), memToolArguments.Text);
 end;
 
 procedure TfrmMain.actToolResetExecute(Sender: TObject);
 begin
-  FArguments.Remove(FCallTool.Name);
+  FArguments.Remove(EditKey(FCallTool));
   SetCallTool(FCallTool);
 end;
 
@@ -843,9 +912,19 @@ begin
       LResult := FConnection.CallTool(LName, LArguments);
     end,
     procedure(AError: Exception)
+    var
+      LOutcome, LText: string;
     begin
       try
-        ShowCallResult(LName, LResult, LWatch.ElapsedMilliseconds, AError);
+        LOutcome := 'success';
+        LText := '';
+        if Assigned(LResult) then
+        begin
+          if TToolCall.IsFailure(LResult) then
+            LOutcome := 'the tool reported a failure (isError)';
+          LText := TToolCall.Describe(LResult);
+        end;
+        ShowOutcome(memToolResult, LName, LOutcome, LText, LWatch.ElapsedMilliseconds, AError);
       finally
         LResult.Free;
         LArguments.Free;
@@ -853,31 +932,51 @@ begin
     end);
 end;
 
-procedure TfrmMain.ShowCallResult(const AName: string; AResult: TCallToolResult; AElapsedMs: Int64; AError: Exception);
+procedure TfrmMain.ShowOutcome(AMemo: TMemo; const AName, AOutcome, AText: string; AElapsedMs: Int64;
+  AError: Exception);
 var
   LOutcome, LText: string;
 begin
-  LText := '';
+  LOutcome := AOutcome;
+  LText := AText;
   if AError is EMCPClientCancelledError then
     LOutcome := 'cancelled'
   else if Assigned(AError) then
   begin
     LOutcome := 'the call failed';
-    LText := TToolCall.DescribeError(AError);
-  end
-  else
-  begin
-    LOutcome := 'success';
-    if TToolCall.IsFailure(AResult) then
-      LOutcome := 'the tool reported a failure (isError)';
-    LText := TToolCall.Describe(AResult);
+    LText := TContentText.Error(AError);
   end;
 
-  // It names the tool: another one may have been selected meanwhile
+  // It names the item: another one may have been selected meanwhile
   LOutcome := Format('%s: %s, %d ms', [AName, LOutcome, AElapsedMs]);
-  memToolResult.Text := LOutcome + sLineBreak + sLineBreak + LText;
+  AMemo.Text := LOutcome + sLineBreak + sLineBreak + LText;
   Log(LOutcome);
   SetStatus(LOutcome);
+end;
+
+procedure TfrmMain.FillEditor(AEditor: TValueListEditor; const AKey: string; const ANames: TArray<string>);
+var
+  LTyped: TStringList;
+  LText, LName: string;
+begin
+  LTyped := TStringList.Create;
+  try
+    LTyped.CaseSensitive := True;
+    if FArguments.TryGetValue(AKey, LText) then
+      LTyped.Text := LText;
+
+    AEditor.Strings.Clear;
+    // By name: after a refresh they may not be the ones the values were typed for
+    for LName in ANames do
+      AEditor.Strings.Add(LName + '=' + LTyped.Values[LName]);
+  finally
+    LTyped.Free;
+  end;
+
+  // As high as its rows, up to six, and back on top of the panel when it was hidden
+  AEditor.ClientHeight := (Min(Length(ANames), 6) + 1) * (AEditor.RowHeights[0] + AEditor.GridLineWidth) + 2;
+  AEditor.Top := -1;
+  AEditor.Visible := Length(ANames) > 0;
 end;
 
 procedure TfrmMain.lvResourcesSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
@@ -893,6 +992,110 @@ begin
   else
     memResourceInfo.Text := TDescribe.Template(LItem as TMCPResourceTemplate);
   memResourceJSON.Text := TDescribe.Definition(LItem);
+  SetResource(LItem);
+end;
+
+procedure TfrmMain.SetResource(AItem: TObject);
+begin
+  // No resource while the editor is filled: that is not the user typing
+  FResource := nil;
+  if AItem is TMCPResourceTemplate then
+    FillEditor(vleTemplate, EditKey(AItem), TUriTemplate.Names(TMCPResourceTemplate(AItem).UriTemplate.GetValueOrDefault('')))
+  else
+    FillEditor(vleTemplate, '', []);
+  FResource := AItem;
+
+  if AItem is TMCPResource then
+    edtResourceUri.Text := TMCPResource(AItem).Uri
+  else if Assigned(AItem) then
+    vleTemplateStringsChange(nil)
+  else
+    edtResourceUri.Clear;
+
+  ShowContents(nil);
+  memResourceResult.Clear;
+end;
+
+procedure TfrmMain.vleTemplateStringsChange(Sender: TObject);
+begin
+  if not (FResource is TMCPResourceTemplate) then
+    Exit;
+
+  edtResourceUri.Text := TUriTemplate.Expand(TMCPResourceTemplate(FResource).UriTemplate.GetValueOrDefault(''),
+    vleTemplate.Strings);
+  FArguments.AddOrSetValue(EditKey(FResource), vleTemplate.Strings.Text);
+end;
+
+procedure TfrmMain.actResourceReadExecute(Sender: TObject);
+var
+  LUri: string;
+  LResult: TReadResourceResult;
+  LWatch: TStopwatch;
+begin
+  LUri := edtResourceUri.Text;
+  ShowContents(nil);
+  memResourceResult.Clear;
+  LResult := nil;
+  LWatch := TStopwatch.StartNew;
+
+  RunWork(Format('Reading %s...', [LUri]),
+    procedure
+    begin
+      LResult := FConnection.ReadResource(LUri);
+    end,
+    procedure(AError: Exception)
+    var
+      LText: string;
+    begin
+      ShowContents(LResult);
+      LText := '';
+      if Assigned(LResult) then
+        LText := TContentText.Resource(LResult);
+      ShowOutcome(memResourceResult, LUri, 'success', LText, LWatch.ElapsedMilliseconds, AError);
+    end);
+end;
+
+procedure TfrmMain.ShowContents(AContents: TReadResourceResult);
+var
+  LContents: TResourceContents;
+  LStream: TBytesStream;
+begin
+  FContents.Free;
+  FContents := AContents;
+  imgResource.Visible := False;
+  imgResource.Picture := nil;
+  UpdateControls;
+  if not Assigned(FContents) then
+    Exit;
+
+  // The first image among the contents, if the VCL knows its format
+  for LContents in FContents.Contents do
+  begin
+    if not (LContents is TBlobResourceContents) or
+      not LContents.MimeType.GetValueOrDefault('').StartsWith('image/', True) then
+      Continue;
+
+    LStream := TBytesStream.Create(TContentText.Bytes(LContents));
+    try
+      try
+        imgResource.Picture.LoadFromStream(LStream);
+        imgResource.Visible := True;
+      except
+        on E: Exception do
+          Log(Format('No preview of %s: %s', [LContents.Uri, E.Message]));
+      end;
+    finally
+      LStream.Free;
+    end;
+    Exit;
+  end;
+end;
+
+procedure TfrmMain.actResourceSaveExecute(Sender: TObject);
+begin
+  dlgResource.FileName := TContentText.FileName(FContents.Contents[0]);
+  if dlgResource.Execute then
+    TFile.WriteAllBytes(dlgResource.FileName, TContentText.Bytes(FContents.Contents[0]));
 end;
 
 procedure TfrmMain.lvPromptsSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
@@ -906,6 +1109,7 @@ begin
   LPrompt := TMCPPrompt(Item.Data);
   memPromptInfo.Text := TDescribe.Prompt(LPrompt);
   memPromptJSON.Text := TDescribe.Definition(LPrompt);
+  SetPrompt(LPrompt);
 
   lvPromptArgs.Items.BeginUpdate;
   try
@@ -916,6 +1120,85 @@ begin
   finally
     lvPromptArgs.Items.EndUpdate;
   end;
+end;
+
+procedure TfrmMain.SetPrompt(APrompt: TMCPPrompt);
+var
+  LArgument: TPromptArgument;
+  LNames: TArray<string>;
+  LRequired: string;
+begin
+  LNames := [];
+  LRequired := '';
+  if Assigned(APrompt) then
+    for LArgument in APrompt.Arguments do
+    begin
+      LNames := LNames + [LArgument.Name];
+      if LArgument.Required.GetValueOrDefault(False) then
+        if LRequired = '' then
+          LRequired := 'Required: ' + LArgument.Name
+        else
+          LRequired := LRequired + ', ' + LArgument.Name;
+    end;
+
+  // No prompt while the editor is filled: that is not the user typing
+  FPrompt := nil;
+  if Assigned(APrompt) then
+    FillEditor(vlePrompt, EditKey(APrompt), LNames)
+  else
+    FillEditor(vlePrompt, '', []);
+  FPrompt := APrompt;
+
+  lblPromptRequired.Caption := LRequired.Replace('&', '&&');
+  lblPromptRequired.Hint := LRequired;
+  memPromptResult.Clear;
+  UpdateControls;
+end;
+
+procedure TfrmMain.vlePromptStringsChange(Sender: TObject);
+begin
+  if Assigned(FPrompt) then
+    FArguments.AddOrSetValue(EditKey(FPrompt), vlePrompt.Strings.Text);
+end;
+
+procedure TfrmMain.actPromptGetExecute(Sender: TObject);
+var
+  LName: string;
+  LIndex: Integer;
+  LArguments: TJSONObject;
+  LResult: TGetPromptResult;
+  LWatch: TStopwatch;
+begin
+  LName := FPrompt.Name;
+  LArguments := TJSONObject.Create;
+  // One left blank is not sent, even if required: what the server says to that is worth seeing
+  for LIndex := 0 to vlePrompt.Strings.Count - 1 do
+    if vlePrompt.Strings.ValueFromIndex[LIndex] <> '' then
+      LArguments.AddPair(vlePrompt.Strings.Names[LIndex], vlePrompt.Strings.ValueFromIndex[LIndex]);
+
+  memPromptResult.Clear;
+  LResult := nil;
+  LWatch := TStopwatch.StartNew;
+
+  RunWork(Format('Getting %s...', [LName]),
+    procedure
+    begin
+      LResult := FConnection.GetPrompt(LName, LArguments);
+    end,
+    procedure(AError: Exception)
+    var
+      LText: string;
+    begin
+      try
+        LText := '';
+        if Assigned(LResult) then
+          LText := TContentText.Prompt(LResult);
+        ShowOutcome(memPromptResult, LName, 'success', LText, LWatch.ElapsedMilliseconds, AError);
+      finally
+        LResult.Free;
+        LArguments.Free;
+      end;
+    end);
 end;
 
 procedure TfrmMain.Trace(const AEvent: TMCPTraceEvent);

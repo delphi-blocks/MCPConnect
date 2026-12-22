@@ -639,6 +639,92 @@ object frmMain: TfrmMain
               WordWrap = False
             end
           end
+          object tsResourceRead: TTabSheet
+            Caption = 'Read'
+            ImageIndex = 1
+            object imgResource: TImage
+              Left = 0
+              Top = 110
+              Width = 563
+              Height = 140
+              Align = alBottom
+              Center = True
+              Proportional = True
+              Visible = False
+            end
+            object vleTemplate: TValueListEditor
+              Left = 0
+              Top = 0
+              Width = 563
+              Height = 80
+              Align = alTop
+              KeyOptions = []
+              ScrollBars = ssVertical
+              TabOrder = 0
+              TitleCaptions.Strings = (
+                'Placeholder'
+                'Value')
+              Visible = False
+              OnStringsChange = vleTemplateStringsChange
+              ColWidths = (
+                150
+                407)
+            end
+            object pnlResourceRead: TPanel
+              Left = 0
+              Top = 80
+              Width = 563
+              Height = 35
+              Align = alTop
+              BevelOuter = bvNone
+              TabOrder = 1
+              DesignSize = (
+                563
+                35)
+              object btnResourceRead: TButton
+                Left = 4
+                Top = 4
+                Width = 80
+                Height = 27
+                Action = actResourceRead
+                TabOrder = 0
+              end
+              object btnResourceSave: TButton
+                Left = 88
+                Top = 4
+                Width = 80
+                Height = 27
+                Action = actResourceSave
+                TabOrder = 1
+              end
+              object edtResourceUri: TEdit
+                Left = 176
+                Top = 6
+                Width = 379
+                Height = 23
+                Anchors = [akLeft, akTop, akRight]
+                ReadOnly = True
+                TabOrder = 2
+              end
+            end
+            object memResourceResult: TMemo
+              Left = 0
+              Top = 115
+              Width = 563
+              Height = 135
+              Align = alClient
+              Font.Charset = DEFAULT_CHARSET
+              Font.Color = clWindowText
+              Font.Height = -13
+              Font.Name = 'Consolas'
+              Font.Style = []
+              ParentFont = False
+              ReadOnly = True
+              ScrollBars = ssBoth
+              TabOrder = 2
+              WordWrap = False
+            end
+          end
         end
       end
     end
@@ -755,6 +841,76 @@ object frmMain: TfrmMain
               ReadOnly = True
               ScrollBars = ssBoth
               TabOrder = 0
+              WordWrap = False
+            end
+          end
+          object tsPromptGet: TTabSheet
+            Caption = 'Get'
+            ImageIndex = 2
+            object vlePrompt: TValueListEditor
+              Left = 0
+              Top = 0
+              Width = 563
+              Height = 80
+              Align = alTop
+              KeyOptions = []
+              ScrollBars = ssVertical
+              TabOrder = 0
+              TitleCaptions.Strings = (
+                'Argument'
+                'Value')
+              Visible = False
+              OnStringsChange = vlePromptStringsChange
+              ColWidths = (
+                150
+                407)
+            end
+            object pnlPromptGet: TPanel
+              Left = 0
+              Top = 80
+              Width = 563
+              Height = 35
+              Align = alTop
+              BevelOuter = bvNone
+              TabOrder = 1
+              DesignSize = (
+                563
+                35)
+              object lblPromptRequired: TLabel
+                Left = 92
+                Top = 10
+                Width = 463
+                Height = 15
+                Anchors = [akLeft, akTop, akRight]
+                AutoSize = False
+                EllipsisPosition = epEndEllipsis
+                ParentShowHint = False
+                ShowHint = True
+              end
+              object btnPromptGet: TButton
+                Left = 4
+                Top = 4
+                Width = 80
+                Height = 27
+                Action = actPromptGet
+                TabOrder = 0
+              end
+            end
+            object memPromptResult: TMemo
+              Left = 0
+              Top = 115
+              Width = 563
+              Height = 135
+              Align = alClient
+              Font.Charset = DEFAULT_CHARSET
+              Font.Color = clWindowText
+              Font.Height = -13
+              Font.Name = 'Consolas'
+              Font.Style = []
+              ParentFont = False
+              ReadOnly = True
+              ScrollBars = ssBoth
+              TabOrder = 2
               WordWrap = False
             end
           end
@@ -979,6 +1135,18 @@ object frmMain: TfrmMain
       Caption = 'Reset'
       OnExecute = actToolResetExecute
     end
+    object actResourceRead: TAction
+      Caption = 'Read'
+      OnExecute = actResourceReadExecute
+    end
+    object actResourceSave: TAction
+      Caption = 'Save...'
+      OnExecute = actResourceSaveExecute
+    end
+    object actPromptGet: TAction
+      Caption = 'Get'
+      OnExecute = actPromptGetExecute
+    end
     object actTrafficClear: TAction
       Caption = 'Clear'
       OnExecute = actTrafficClearExecute
@@ -993,6 +1161,12 @@ object frmMain: TfrmMain
     Options = [ofHideReadOnly, ofPathMustExist, ofFileMustExist, ofEnableSizing]
     Left = 720
     Top = 304
+  end
+  object dlgResource: TSaveDialog
+    Filter = 'All files (*.*)|*.*'
+    Options = [ofOverwritePrompt, ofHideReadOnly, ofPathMustExist, ofEnableSizing]
+    Left = 640
+    Top = 368
   end
   object dlgTraffic: TSaveDialog
     DefaultExt = 'jsonl'

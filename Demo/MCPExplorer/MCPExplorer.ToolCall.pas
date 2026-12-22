@@ -25,9 +25,6 @@ type
     class function IsRequired(ASchema: TJSONObject; const AName: string): Boolean; static;
     class function SampleObject(ASchema, ARoot: TJSONObject; ADepth: Integer): TJSONObject; static;
     class function SampleValue(ASchema: TJSONValue; ARoot: TJSONObject; ADepth: Integer): TJSONValue; static;
-    class function Pretty(AValue: TJSONValue): string; static;
-    class procedure AddSection(ALines: TStrings; const ATitle, AText: string); static;
-    class procedure AddBinary(ALines: TStrings; const ATitle, AMimeType, ABase64: string); static;
   public
     /// <summary>
     ///   Arguments to start from: the required parameters, and the optional ones that have a
@@ -54,11 +51,6 @@ type
     class function Describe(AResult: TCallToolResult): string; static;
 
     /// <summary>
-    ///   Why a call failed, with the data the server sent along.
-    /// </summary>
-    class function DescribeError(AError: Exception): string; static;
-
-    /// <summary>
     ///   True when the tool ran and reported a failure, which is a result and not an exception.
     /// </summary>
     class function IsFailure(AResult: TCallToolResult): Boolean; static;
@@ -69,22 +61,12 @@ implementation
 uses
   Neon.Core.Nullables,
 
-  JRPC.Core,
-
-  MCPConnect.Client,
   MCPConnect.MCP.Types.Base,
 
+  MCPExplorer.Content,
   MCPExplorer.Describe;
 
 { TToolCall }
-
-class function TToolCall.Pretty(AValue: TJSONValue): string;
-begin
-  if (AValue is TJSONObject) or (AValue is TJSONArray) then
-    Result := AValue.Format(2)
-  else
-    Result := AValue.ToJSON;
-end;
 
 class function TToolCall.Resolve(ASchema: TJSONValue; ARoot: TJSONObject): TJSONObject;
 var
@@ -275,80 +257,25 @@ begin
   Result := AResult.IsError.GetValueOrDefault(False);
 end;
 
-class procedure TToolCall.AddSection(ALines: TStrings; const ATitle, AText: string);
-begin
-  if ALines.Count > 0 then
-    ALines.Add('');
-  ALines.Add('--- ' + ATitle + ' ---');
-  if AText <> '' then
-    ALines.Add(AText);
-end;
-
-class procedure TToolCall.AddBinary(ALines: TStrings; const ATitle, AMimeType, ABase64: string);
-begin
-  AddSection(ALines, ATitle, Format('%s, about %d bytes', [AMimeType, Int64(Length(ABase64)) * 3 div 4]));
-end;
-
 class function TToolCall.Describe(AResult: TCallToolResult): string;
 var
   LLines: TStringList;
   LContent: TToolContent;
-  LText: TTextResourceContents;
-  LBlob: TBlobResourceContents;
 begin
   LLines := TStringList.Create;
   try
     for LContent in AResult.Content do
-      if LContent is TTextContent then
-        AddSection(LLines, 'text', TTextContent(LContent).Text)
-      else if LContent is TImageContent then
-        AddBinary(LLines, 'image', TImageContent(LContent).MimeType, TImageContent(LContent).Data)
-      else if LContent is TAudioContent then
-        AddBinary(LLines, 'audio', TAudioContent(LContent).MimeType, TAudioContent(LContent).Data)
-      else if LContent is TResourceLink then
-        AddSection(LLines, 'resource link', TResourceLink(LContent).Uri)
-      else if LContent is TEmbeddedResourceText then
-      begin
-        LText := TEmbeddedResourceText(LContent).Resource;
-        AddSection(LLines, 'resource ' + LText.Uri, LText.Text);
-      end
-      else if LContent is TEmbeddedResourceBlob then
-      begin
-        LBlob := TEmbeddedResourceBlob(LContent).Resource;
-        AddBinary(LLines, 'resource ' + LBlob.Uri, LBlob.MimeType.GetValueOrDefault('unknown type'), LBlob.Blob);
-      end
-      else
-        AddSection(LLines, LContent.&Type, '');
+      TContentText.AddContent(LLines, '', LContent);
 
     if Assigned(AResult.StructuredContent) then
-      AddSection(LLines, 'structuredContent', Pretty(AResult.StructuredContent));
+      TContentText.AddSection(LLines, 'structuredContent', TContentText.Pretty(AResult.StructuredContent));
 
     if LLines.Count = 0 then
       LLines.Add('(the result is empty)');
-    Result := AdjustLineBreaks(LLines.Text, tlbsCRLF).TrimRight;
+    Result := TContentText.Join(LLines);
   finally
     LLines.Free;
   end;
-end;
-
-class function TToolCall.DescribeError(AError: Exception): string;
-var
-  LRemote: EJRPCRemoteError;
-begin
-  if AError is EMCPClientInputRequiredError then
-    Result := 'The tool asks for input before it answers, which the explorer cannot give:' + sLineBreak +
-      Pretty(EMCPClientInputRequiredError(AError).Payload)
-  else if AError is EJRPCRemoteError then
-  begin
-    LRemote := EJRPCRemoteError(AError);
-    Result := Format('JSON-RPC error %d: %s', [LRemote.Code, LRemote.Message]);
-    if Assigned(LRemote.ErrorData) then
-      Result := Result + sLineBreak + Pretty(LRemote.ErrorData);
-  end
-  else
-    Result := AError.Message;
-
-  Result := AdjustLineBreaks(Result, tlbsCRLF);
 end;
 
 end.

@@ -10,6 +10,7 @@ server exposes:
 | Tools | every tool with its hints, its parameters and its definition as JSON |
 | Resources | resources and resource templates, with URI, MIME type and definition |
 | Prompts | every prompt with its arguments and its definition |
+| Checks | mistakes in what the server declares |
 | Traffic | every message sent and received, with the HTTP status and headers or the server's stderr |
 | Log | connections, errors and the notifications a server sends on its own |
 
@@ -51,6 +52,21 @@ A tab caption tells how its list went: `Tools (8)`, `Tools (n/a)` when the
 server does not implement it, `Tools (error)` when the call failed. One failing
 list does not stop the others.
 
+## Checks
+
+They run after every connection and refresh, on the lists already loaded: the server
+is asked for nothing more. The tab caption counts errors and warnings; double-click a
+row to go to the tool, resource or prompt it is about.
+
+| Severity | Examples |
+|---|---|
+| Error | invalid or duplicate tool name, `inputSchema` missing or not an object, invalid `x-mcp-header`, URI without a scheme, template braces that do not match, a list that failed |
+| Warning | no description for a tool, a prompt or a parameter, a required parameter that is not among the properties, a tool both read only and destructive |
+| Info | no read-only or destructive hint, no instructions, no MIME type, an older protocol revision |
+
+Whether a tool's `structuredContent` matches its `outputSchema` is not checked: that
+takes calling the tool.
+
 ## Traffic
 
 Each row is one event of `TMCPClient.OnTrace`, from the handshake on; the details
@@ -71,6 +87,7 @@ up, a transport failure.
 | `MCPExplorer.Connection.pas` | the MCP half, with no VCL: `TMCPClient`, the two transports, the four lists, cancellation |
 | `MCPExplorer.Form.Main.pas/.dfm` | the UI. Every control is on the form at design time, none is created in code |
 | `MCPExplorer.Describe.pas` | turns a tool, a resource or a prompt into text |
+| `MCPExplorer.Checks.pas` | the checks, with no VCL: one method per kind of item |
 | `MCPExplorer.Traffic.pas` | the traffic log, with no VCL: pairs answers to requests, filters, saves |
 
 Calls to the server block, so the form runs them on a worker thread (`RunWork`)

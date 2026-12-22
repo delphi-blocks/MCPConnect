@@ -14,6 +14,7 @@ program MCPExplorer;
     * MCPExplorer.Connection  the MCP half: TMCPClient, its transports and the lists.
                               No VCL in it, so it is the unit to read (or to reuse).
     * MCPExplorer.Describe    turns a tool, a resource or a prompt into text.
+    * MCPExplorer.Checks      looks for mistakes in what the server declares.
     * MCPExplorer.Traffic     the events of TMCPClient.OnTrace, each answer paired to its
                               request.
 
@@ -28,6 +29,7 @@ uses
   MCPExplorer.Form.Main in 'MCPExplorer.Form.Main.pas' {frmMain},
   MCPExplorer.Connection in 'MCPExplorer.Connection.pas',
   MCPExplorer.Describe in 'MCPExplorer.Describe.pas',
+  MCPExplorer.Checks in 'MCPExplorer.Checks.pas',
   MCPExplorer.Traffic in 'MCPExplorer.Traffic.pas';
 
 {$R *.res}

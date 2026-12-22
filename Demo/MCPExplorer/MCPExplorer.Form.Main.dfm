@@ -674,9 +674,44 @@ object frmMain: TfrmMain
         end
       end
     end
+    object tsChecks: TTabSheet
+      Caption = 'Checks'
+      ImageIndex = 4
+      object lvChecks: TListView
+        Left = 0
+        Top = 0
+        Width = 1016
+        Height = 455
+        Align = alClient
+        Columns = <
+          item
+            Caption = 'Severity'
+            Width = 80
+          end
+          item
+            Caption = 'Kind'
+            Width = 80
+          end
+          item
+            Caption = 'Item'
+            Width = 190
+          end
+          item
+            Caption = 'Finding'
+            Width = 640
+          end>
+        HideSelection = False
+        ReadOnly = True
+        RowSelect = True
+        TabOrder = 0
+        ViewStyle = vsReport
+        OnCustomDrawItem = lvChecksCustomDrawItem
+        OnDblClick = lvChecksDblClick
+      end
+    end
     object tsTraffic: TTabSheet
       Caption = 'Traffic'
-      ImageIndex = 4
+      ImageIndex = 5
       object pnlTrafficBar: TPanel
         Left = 0
         Top = 0
@@ -801,7 +836,7 @@ object frmMain: TfrmMain
     end
     object tsLog: TTabSheet
       Caption = 'Log'
-      ImageIndex = 5
+      ImageIndex = 6
       object memLog: TMemo
         Left = 0
         Top = 0

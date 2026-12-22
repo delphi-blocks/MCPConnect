@@ -94,6 +94,8 @@ type
     lvPromptArgs: TListView;
     tsPromptJSON: TTabSheet;
     memPromptJSON: TMemo;
+    tsChecks: TTabSheet;
+    lvChecks: TListView;
     tsTraffic: TTabSheet;
     pnlTrafficBar: TPanel;
     lblTrafficFilter: TLabel;
@@ -129,6 +131,9 @@ type
     procedure lvToolsSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
     procedure lvResourcesSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
     procedure lvPromptsSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
+    procedure lvChecksCustomDrawItem(Sender: TCustomListView; Item: TListItem; State: TCustomDrawState;
+      var DefaultDraw: Boolean);
+    procedure lvChecksDblClick(Sender: TObject);
     procedure lvTrafficData(Sender: TObject; Item: TListItem);
     procedure lvTrafficSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
     procedure lvTrafficCustomDrawItem(Sender: TCustomListView; Item: TListItem; State: TCustomDrawState;
@@ -169,6 +174,7 @@ type
     procedure ShowTools;
     procedure ShowResources;
     procedure ShowPrompts;
+    procedure ShowChecks;
     function ShowSections(ATab: TTabSheet; AInfo: TMemo; const ATitle: string; const ASections: array of TExplorerSection;
       ACount: Integer): Boolean;
   end;
@@ -190,6 +196,7 @@ uses
   MCPConnect.MCP.Types.Resources,
   MCPConnect.MCP.Types.Prompts,
 
+  MCPExplorer.Checks,
   MCPExplorer.Describe;
 
 const
@@ -487,6 +494,9 @@ begin
   tsTools.Caption := 'Tools';
   tsResources.Caption := 'Resources';
   tsPrompts.Caption := 'Prompts';
+
+  lvChecks.Items.Clear;
+  tsChecks.Caption := 'Checks';
 end;
 
 procedure TfrmMain.ShowConnection;
@@ -495,6 +505,7 @@ begin
   ShowTools;
   ShowResources;
   ShowPrompts;
+  ShowChecks;
 
   SetStatus(Format('Connected to %s %s',
     [FConnection.Client.ServerInfo.Name, FConnection.Client.ServerInfo.Version]));
@@ -643,6 +654,64 @@ begin
 
   if ShowSections(tsPrompts, memPromptInfo, 'Prompts', [TExplorerSection.Prompts], lvPrompts.Items.Count) then
     SelectFirstItem(lvPrompts);
+end;
+
+procedure TfrmMain.ShowChecks;
+const
+  SEVERITIES: array[TCheckSeverity] of string = ('Error', 'Warning', 'Info');
+var
+  LFinding: TCheckFinding;
+  LProblems: Integer;
+begin
+  LProblems := 0;
+  lvChecks.Items.BeginUpdate;
+  try
+    for LFinding in TServerChecks.Run(FConnection) do
+    begin
+      AddRow(lvChecks, [SEVERITIES[LFinding.Severity], LFinding.Kind, OneLine(LFinding.Name), OneLine(LFinding.Text)],
+        LFinding.Item);
+      if LFinding.Severity <> TCheckSeverity.Info then
+        Inc(LProblems);
+    end;
+  finally
+    lvChecks.Items.EndUpdate;
+  end;
+
+  // What is only worth knowing does not count as a problem
+  tsChecks.Caption := Format('Checks (%d)', [LProblems]);
+end;
+
+procedure TfrmMain.lvChecksCustomDrawItem(Sender: TCustomListView; Item: TListItem; State: TCustomDrawState;
+  var DefaultDraw: Boolean);
+begin
+  // The rows are the errors first, and the caption is the severity
+  if Item.Caption = 'Error' then
+    Sender.Canvas.Font.Color := clRed
+  else if Item.Caption = 'Info' then
+    Sender.Canvas.Font.Color := clGrayText;
+end;
+
+procedure TfrmMain.lvChecksDblClick(Sender: TObject);
+var
+  LList: TListView;
+  LItem: TListItem;
+begin
+  // To the item the finding is about. One about the server or a whole list has none.
+  if not Assigned(lvChecks.Selected) or not Assigned(lvChecks.Selected.Data) then
+    Exit;
+
+  for LList in TArray<TListView>.Create(lvTools, lvResources, lvPrompts) do
+  begin
+    LItem := LList.FindData(0, lvChecks.Selected.Data, True, False);
+    if Assigned(LItem) then
+    begin
+      pcMain.ActivePage := LList.Parent as TTabSheet;
+      LItem.Selected := True;
+      LItem.MakeVisible(False);
+      LList.SetFocus;
+      Exit;
+    end;
+  end;
 end;
 
 procedure TfrmMain.lvToolsSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);

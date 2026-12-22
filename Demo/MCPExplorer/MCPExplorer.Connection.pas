@@ -16,6 +16,8 @@ interface
 uses
   System.SysUtils, System.Classes, System.SyncObjs, System.JSON,
 
+  Neon.Core.Attributes,
+
   JRPC.Core,
 
   MCPConnect.Client,
@@ -24,14 +26,19 @@ uses
   MCPConnect.MCP.Types.Resources,
   MCPConnect.MCP.Types.Prompts,
 
-  MCPExplorer.CallEvents;
+  MCPExplorer.CallEvents,
+  MCPExplorer.Secrets;
 
 type
+  [NeonEnumNames('http,stdio')]
   TExplorerTransport = (HTTP, Stdio);
 
   /// <summary>
   ///   How to reach the server. Only the fields of the chosen transport are read.
   /// </summary>
+  /// <remarks>
+  ///   The attributes are for the file of the profiles (MCPExplorer.Config).
+  /// </remarks>
   TExplorerSettings = record
     Transport: TExplorerTransport;
     Protocol: TMCPClientProtocol;
@@ -41,27 +48,33 @@ type
     /// </summary>
     Timeout: Cardinal;
 
-    URL: string;
-    Token: string;
+    [NeonProperty('url'), NeonInclude(IncludeIf.NotEmpty)] URL: string;
+
+    [NeonSerialize(TSecretSerializer), NeonDeserialize(TSecretSerializer)] Token: string;
 
     /// <summary>
     ///   Extra HTTP headers, one "Name=Value" each.
     /// </summary>
-    Headers: TArray<string>;
+    [NeonSerialize(TSecretSerializer), NeonDeserialize(TSecretSerializer)] Headers: TArray<string>;
 
-    Command: string;
+    [NeonInclude(IncludeIf.NotEmpty)] Command: string;
 
     /// <summary>
     ///   The arguments of Command, one each and unquoted: the transport quotes them.
     /// </summary>
-    Arguments: TArray<string>;
+    [NeonInclude(IncludeIf.NotEmpty)] Arguments: TArray<string>;
 
     /// <summary>
     ///   "NAME=value" entries laid over this process's environment.
     /// </summary>
-    Environment: TArray<string>;
+    [NeonSerialize(TSecretSerializer), NeonDeserialize(TSecretSerializer)] Environment: TArray<string>;
 
-    WorkingDir: string;
+    [NeonInclude(IncludeIf.NotEmpty)] WorkingDir: string;
+
+    /// <summary>
+    ///   No server yet, and the defaults for the rest.
+    /// </summary>
+    class function New: TExplorerSettings; static;
   end;
 
   TExplorerSection = (Tools, Resources, Templates, Prompts);
@@ -227,6 +240,20 @@ uses
   MCPConnect.Client.Transport.HTTP,
   MCPConnect.Client.Transport.Stdio,
   MCPConnect.MCP.Types.Notifications;
+
+const
+  /// <summary>
+  ///   Milliseconds.
+  /// </summary>
+  DEFAULT_TIMEOUT = 30000;
+
+{ TExplorerSettings }
+
+class function TExplorerSettings.New: TExplorerSettings;
+begin
+  Result := Default(TExplorerSettings);
+  Result.Timeout := DEFAULT_TIMEOUT;
+end;
 
 { TExplorerConnection }
 

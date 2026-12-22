@@ -49,9 +49,34 @@ Environment  NAME=value
 **Protocol** chooses what the client speaks: `Auto` tries 2026-07-28 first and
 falls back to the `initialize` handshake of the older servers.
 
+Above each list, **Filter** keeps the rows that contain what you type, in any column; the
+caption then says `Tools (3 of 37)`. The item you were working on stays open.
+
 A tab caption tells how its list went: `Tools (8)`, `Tools (n/a)` when the
 server does not implement it, `Tools (error)` when the call failed. One failing
 list does not stop the others.
+
+## Profiles
+
+**Save** keeps the connection fields under a name, also while connected; the same name saves
+over the old one. Choosing a profile fills the fields, and the last one used is there again at
+the next start.
+
+They are in `%APPDATA%\MCPExplorer\MCPExplorer.json`. The bearer token and the values of the
+headers and of the environment are encrypted with your Windows account (DPAPI): on another
+computer, or for another user, they are blank and have to be typed again. The arguments of a
+command are **not** encrypted, so give a secret in the environment. A file that cannot be read
+is kept as `MCPExplorer.json.bad`, and the Log tab says what was wrong.
+
+**Import** adds a profile for each server in the configuration of another MCP client:
+`claude_desktop_config.json`, `.mcp.json`, or the `mcp.json` of Cursor, LM Studio and VS Code.
+A name you already have is left alone, and so is a server of type `sse`, which the client does
+not speak. References such as `${API_KEY}` are copied as they are, not replaced; comments in
+the file are not accepted.
+
+**Export definitions** writes all that the server declares to one JSON file, spelled as in the
+protocol: its info, capabilities and instructions, the tools, resources, templates and prompts.
+It is a file to keep or to compare with that of another version. A list that failed is not in it.
 
 ## Calling a tool
 
@@ -143,6 +168,11 @@ up, a transport failure.
 | `MCPExplorer.Frame.ToolForm.pas/.dfm` | the form for the arguments of a tool: it adds a `TfraField` for each parameter |
 | `MCPExplorer.Frame.Field.pas/.dfm` | one parameter, designed with its editors: open it to change how every field looks |
 | `MCPExplorer.ToolFields.pas` | how each parameter is edited and converted, with no VCL |
+| `MCPExplorer.JSONFile.pas` | a class that is a JSON file: Neon reads and writes its fields, with no VCL |
+| `MCPExplorer.Config.pas` | the profiles, a `TJSONFile` |
+| `MCPExplorer.ClientConfig.pas` | the servers of another MCP client, a `TJSONFile` |
+| `MCPExplorer.Definitions.pas` | the exported definitions, a `TJSONFile` |
+| `MCPExplorer.Secrets.pas` | a Neon custom serializer that encrypts a member with DPAPI |
 | `MCPExplorer.Describe.pas` | turns a tool, a resource or a prompt into text |
 | `MCPExplorer.CallEvents.pas` | reads the progress and the log messages of a call, with no VCL |
 | `MCPExplorer.Content.pas` | turns contents, prompt messages and errors into text, with no VCL |

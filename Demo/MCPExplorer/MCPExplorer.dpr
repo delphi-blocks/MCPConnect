@@ -17,6 +17,10 @@ program MCPExplorer;
     * MCPExplorer.ToolFields  how each parameter is edited, from the inputSchema.
     * MCPExplorer.Connection  the MCP half: TMCPClient, its transports and the lists.
                               No VCL in it, so it is the unit to read (or to reuse).
+    * MCPExplorer.JSONFile    a class that Neon reads from a JSON file and writes back.
+                              On it: .Config, the connection profiles; .ClientConfig, the
+                              servers of another MCP client; .Definitions, the export.
+    * MCPExplorer.Secrets     encrypts the secrets of a profile: a Neon serializer.
     * MCPExplorer.Describe    turns a tool, a resource or a prompt into text.
     * MCPExplorer.CallEvents  the progress and the log messages of a call.
     * MCPExplorer.Content     turns what a call brought back into text.
@@ -38,6 +42,11 @@ uses
   MCPExplorer.Frame.Field in 'MCPExplorer.Frame.Field.pas' {fraField: TFrame},
   MCPExplorer.Frame.ToolForm in 'MCPExplorer.Frame.ToolForm.pas' {fraToolForm: TFrame},
   MCPExplorer.Connection in 'MCPExplorer.Connection.pas',
+  MCPExplorer.JSONFile in 'MCPExplorer.JSONFile.pas',
+  MCPExplorer.Secrets in 'MCPExplorer.Secrets.pas',
+  MCPExplorer.Config in 'MCPExplorer.Config.pas',
+  MCPExplorer.ClientConfig in 'MCPExplorer.ClientConfig.pas',
+  MCPExplorer.Definitions in 'MCPExplorer.Definitions.pas',
   MCPExplorer.Describe in 'MCPExplorer.Describe.pas',
   MCPExplorer.CallEvents in 'MCPExplorer.CallEvents.pas',
   MCPExplorer.Content in 'MCPExplorer.Content.pas',

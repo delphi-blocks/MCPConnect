@@ -92,6 +92,11 @@
             <DesignClass>TFrame</DesignClass>
         </DCCReference>
         <DCCReference Include="MCPExplorer.Connection.pas"/>
+        <DCCReference Include="MCPExplorer.JSONFile.pas"/>
+        <DCCReference Include="MCPExplorer.Secrets.pas"/>
+        <DCCReference Include="MCPExplorer.Config.pas"/>
+        <DCCReference Include="MCPExplorer.ClientConfig.pas"/>
+        <DCCReference Include="MCPExplorer.Definitions.pas"/>
         <DCCReference Include="MCPExplorer.Describe.pas"/>
         <DCCReference Include="MCPExplorer.CallEvents.pas"/>
         <DCCReference Include="MCPExplorer.Content.pas"/>

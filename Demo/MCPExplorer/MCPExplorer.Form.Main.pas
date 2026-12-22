@@ -26,6 +26,7 @@ uses
   MCPConnect.MCP.Types.Prompts,
 
   MCPExplorer.CallEvents,
+  MCPExplorer.Config,
   MCPExplorer.Connection,
   MCPExplorer.Frame.ToolForm,
   MCPExplorer.Traffic;
@@ -38,6 +39,13 @@ type
 
   TfrmMain = class(TForm)
     pnlConnection: TPanel;
+    pnlProfile: TPanel;
+    lblProfile: TLabel;
+    cbbProfile: TComboBox;
+    btnProfileSave: TButton;
+    btnProfileDelete: TButton;
+    btnProfileImport: TButton;
+    btnExport: TButton;
     pcTransport: TPageControl;
     tsHTTP: TTabSheet;
     lblURL: TLabel;
@@ -73,6 +81,8 @@ type
     lblInstructions: TLabel;
     memInstructions: TMemo;
     tsTools: TTabSheet;
+    pnlTools: TPanel;
+    edtToolFilter: TEdit;
     lvTools: TListView;
     splTools: TSplitter;
     pnlTool: TPanel;
@@ -101,6 +111,8 @@ type
     pbTool: TProgressBar;
     memToolResult: TMemo;
     tsResources: TTabSheet;
+    pnlResources: TPanel;
+    edtResourceFilter: TEdit;
     lvResources: TListView;
     splResources: TSplitter;
     pnlResource: TPanel;
@@ -118,6 +130,8 @@ type
     memResourceResult: TMemo;
     imgResource: TImage;
     tsPrompts: TTabSheet;
+    pnlPrompts: TPanel;
+    edtPromptFilter: TEdit;
     lvPrompts: TListView;
     splPrompts: TSplitter;
     pnlPrompt: TPanel;
@@ -154,6 +168,10 @@ type
     actDisconnect: TAction;
     actRefresh: TAction;
     actCancel: TAction;
+    actProfileSave: TAction;
+    actProfileDelete: TAction;
+    actProfileImport: TAction;
+    actExport: TAction;
     actToolCall: TAction;
     actToolReset: TAction;
     actResourceRead: TAction;
@@ -162,27 +180,37 @@ type
     actTrafficClear: TAction;
     actTrafficSave: TAction;
     dlgCommand: TOpenDialog;
+    dlgImport: TOpenDialog;
+    dlgExport: TSaveDialog;
     dlgResource: TSaveDialog;
     dlgTraffic: TSaveDialog;
     tmrCancel: TTimer;
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure FormCloseQuery(Sender: TObject; var CanClose: Boolean);
+    procedure cbbProfileSelect(Sender: TObject);
+    procedure actProfileSaveExecute(Sender: TObject);
+    procedure actProfileDeleteExecute(Sender: TObject);
+    procedure actProfileImportExecute(Sender: TObject);
+    procedure actExportExecute(Sender: TObject);
     procedure btnBrowseClick(Sender: TObject);
     procedure actConnectExecute(Sender: TObject);
     procedure actDisconnectExecute(Sender: TObject);
     procedure actRefreshExecute(Sender: TObject);
     procedure actCancelExecute(Sender: TObject);
     procedure tmrCancelTimer(Sender: TObject);
+    procedure edtToolFilterChange(Sender: TObject);
     procedure lvToolsSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
     procedure pcArgumentsChange(Sender: TObject);
     procedure memToolArgumentsChange(Sender: TObject);
     procedure actToolCallExecute(Sender: TObject);
     procedure actToolResetExecute(Sender: TObject);
+    procedure edtResourceFilterChange(Sender: TObject);
     procedure lvResourcesSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
     procedure vleTemplateStringsChange(Sender: TObject);
     procedure actResourceReadExecute(Sender: TObject);
     procedure actResourceSaveExecute(Sender: TObject);
+    procedure edtPromptFilterChange(Sender: TObject);
     procedure lvPromptsSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
     procedure vlePromptStringsChange(Sender: TObject);
     procedure actPromptGetExecute(Sender: TObject);
@@ -203,6 +231,12 @@ type
     FBusy: Boolean;
     FClosing: Boolean;
     FTraffic: TTrafficLog;
+    FConfig: TExplorerConfig;
+
+    /// <summary>
+    ///   The lists of the connection are on screen: no work is replacing them, so a filter may read them.
+    /// </summary>
+    FListsShown: Boolean;
 
     /// <summary>
     ///   The tool in the Call tab, nil when there is none. Owned by the connection.
@@ -249,7 +283,11 @@ type
     procedure WorkTerminated(Sender: TObject);
     procedure StartCancel;
 
+    procedure LoadConfig;
+    procedure SaveConfig;
+    procedure ShowProfiles;
     function ReadSettings: TExplorerSettings;
+    procedure ShowSettings(const ASettings: TExplorerSettings);
     procedure UpdateControls;
     procedure SetStatus(const AText: string);
     procedure Log(const AMessage: string);
@@ -280,8 +318,9 @@ type
     procedure ShowResources;
     procedure ShowPrompts;
     procedure ShowChecks;
-    function ShowSections(ATab: TTabSheet; AInfo: TMemo; const ATitle: string; const ASections: array of TExplorerSection;
-      ACount: Integer): Boolean;
+    procedure ShowErrors(AInfo: TMemo; const ASections: array of TExplorerSection);
+    procedure ShowSections(ATab: TTabSheet; AList: TListView; const ATitle: string;
+      const ASections: array of TExplorerSection; ATotal: Integer; ACurrent: TObject);
   end;
 
 var
@@ -292,7 +331,8 @@ implementation
 {$R *.dfm}
 
 uses
-  Winapi.Windows, Winapi.Messages, System.Diagnostics, System.JSON, System.Math, System.IOUtils,
+  Winapi.Windows, Winapi.Messages, System.Diagnostics, System.JSON, System.Math, System.StrUtils, System.IOUtils,
+  System.UITypes,
   Vcl.Graphics, Vcl.Imaging.pngimage, Vcl.Imaging.jpeg, Vcl.Imaging.GIFImg,
 
   Neon.Core.Nullables,
@@ -300,7 +340,9 @@ uses
   MCPConnect.MCP.Types.Base,
 
   MCPExplorer.Checks,
+  MCPExplorer.ClientConfig,
   MCPExplorer.Content,
+  MCPExplorer.Definitions,
   MCPExplorer.Describe,
   MCPExplorer.Frame.Field,
   MCPExplorer.ToolCall,
@@ -328,6 +370,21 @@ begin
   LItem.Caption := AValues[0];
   for LIndex := 1 to High(AValues) do
     LItem.SubItems.Add(AValues[LIndex]);
+end;
+
+/// <summary>
+///   Adds a row, unless AFilter is in none of its values, whatever the case. An empty one lets all in.
+/// </summary>
+procedure AddMatch(AListView: TListView; const AFilter: string; const AValues: array of string; AData: TObject);
+var
+  LValue: string;
+begin
+  for LValue in AValues do
+    if (AFilter = '') or ContainsText(LValue, AFilter) then
+    begin
+      AddRow(AListView, AValues, AData);
+      Exit;
+    end;
 end;
 
 /// <summary>
@@ -364,12 +421,6 @@ begin
     Result := 'template ' + (AItem as TMCPResourceTemplate).UriTemplate.GetValueOrDefault('');
 end;
 
-procedure SelectFirstItem(AListView: TListView);
-begin
-  if AListView.Items.Count > 0 then
-    AListView.Items[0].Selected := True;
-end;
-
 { TfrmMain }
 
 procedure TfrmMain.FormCreate(Sender: TObject);
@@ -377,7 +428,9 @@ begin
   FTraffic := TTrafficLog.Create;
   FCallLog := TStringList.Create;
   FArguments := TDictionary<string, string>.Create;
+  FConfig := TExplorerConfig.Create;
   fraToolForm.OnChange := ToolFormChange;
+  LoadConfig;
   ShowTraffic;
   UpdateControls;
   SetStatus('Not connected');
@@ -391,6 +444,7 @@ begin
   FContents.Free;
   FArguments.Free;
   FCallLog.Free;
+  FConfig.Free;
   FTraffic.Free;
 end;
 
@@ -479,6 +533,13 @@ begin
   actResourceSave.Enabled := Assigned(FContents) and (FContents.Contents.Count = 1);
   actPromptGet.Enabled := LIdle and LConnected and Assigned(FPrompt);
 
+  // Saved while connected too: that is when one knows it works
+  actProfileSave.Enabled := LIdle;
+  actProfileDelete.Enabled := actConnect.Enabled and (cbbProfile.ItemIndex >= 0);
+  actProfileImport.Enabled := actConnect.Enabled;
+  cbbProfile.Enabled := actConnect.Enabled;
+  actExport.Enabled := LIdle and LConnected;
+
   // What the connection was opened with stays readable, not editable
   pcTransport.Enabled := actConnect.Enabled;
   cbbProtocol.Enabled := actConnect.Enabled;
@@ -523,25 +584,198 @@ end;
 
 function TfrmMain.ReadSettings: TExplorerSettings;
 begin
-  Result := Default(TExplorerSettings);
-
-  if pcTransport.ActivePage = tsStdio then
-    Result.Transport := TExplorerTransport.Stdio
-  else
-    Result.Transport := TExplorerTransport.HTTP;
+  Result := TExplorerSettings.New;
 
   // The items are in the order of the enumeration
   Result.Protocol := TMCPClientProtocol(cbbProtocol.ItemIndex);
-  Result.Timeout := StrToIntDef(edtTimeout.Text, 30) * 1000;
+  Result.Timeout := Cardinal(StrToIntDef(edtTimeout.Text, Result.Timeout div 1000)) * 1000;
 
-  Result.URL := Trim(edtURL.Text);
-  Result.Token := Trim(edtToken.Text);
-  Result.Headers := MemoLines(memHeaders);
+  if pcTransport.ActivePage = tsStdio then
+  begin
+    Result.Transport := TExplorerTransport.Stdio;
+    Result.Command := Trim(edtCommand.Text).DeQuotedString('"');
+    Result.Arguments := MemoLines(memArguments);
+    Result.Environment := MemoLines(memEnvironment);
+    Result.WorkingDir := Trim(edtWorkingDir.Text);
+  end
+  else
+  begin
+    Result.Transport := TExplorerTransport.HTTP;
+    Result.URL := Trim(edtURL.Text);
+    Result.Token := Trim(edtToken.Text);
+    Result.Headers := MemoLines(memHeaders);
+  end;
+end;
 
-  Result.Command := Trim(edtCommand.Text).DeQuotedString('"');
-  Result.Arguments := MemoLines(memArguments);
-  Result.Environment := MemoLines(memEnvironment);
-  Result.WorkingDir := Trim(edtWorkingDir.Text);
+procedure TfrmMain.ShowSettings(const ASettings: TExplorerSettings);
+begin
+  cbbProtocol.ItemIndex := Ord(ASettings.Protocol);
+  edtTimeout.Text := (ASettings.Timeout div 1000).ToString;
+
+  // The tab of the other transport stays as it is
+  if ASettings.Transport = TExplorerTransport.Stdio then
+  begin
+    pcTransport.ActivePage := tsStdio;
+    edtCommand.Text := ASettings.Command;
+    memArguments.Text := string.Join(sLineBreak, ASettings.Arguments);
+    memEnvironment.Text := string.Join(sLineBreak, ASettings.Environment);
+    edtWorkingDir.Text := ASettings.WorkingDir;
+  end
+  else
+  begin
+    pcTransport.ActivePage := tsHTTP;
+    edtURL.Text := ASettings.URL;
+    edtToken.Text := ASettings.Token;
+    memHeaders.Text := string.Join(sLineBreak, ASettings.Headers);
+  end;
+end;
+
+procedure TfrmMain.LoadConfig;
+var
+  LFileName, LWarning: string;
+begin
+  LFileName := TExplorerConfig.DefaultFileName;
+  if not TFile.Exists(LFileName) then
+    Exit;
+
+  try
+    FConfig.LoadFromFile(LFileName);
+    for LWarning in FConfig.Warnings do
+      Log('Profiles: ' + OneLine(LWarning));
+  except
+    on E: Exception do
+    begin
+      // The next save replaces the file: what is in it may be worth a repair
+      CopyFile(PChar(LFileName), PChar(LFileName + '.bad'), False);
+      Log(Format('The profiles were not loaded. %s. The file is kept as %s.bad', [E.Message, LFileName]));
+    end;
+  end;
+
+  ShowProfiles;
+  if cbbProfile.ItemIndex >= 0 then
+    ShowSettings(FConfig.Find(cbbProfile.Text).Settings);
+end;
+
+procedure TfrmMain.SaveConfig;
+begin
+  FConfig.SaveToFile(TExplorerConfig.DefaultFileName);
+end;
+
+procedure TfrmMain.ShowProfiles;
+var
+  LProfile: TConnectionProfile;
+begin
+  cbbProfile.Items.Clear;
+  for LProfile in FConfig.Profiles do
+    cbbProfile.Items.Add(LProfile.Name);
+  // -1, nothing selected, when there is no such profile
+  cbbProfile.ItemIndex := cbbProfile.Items.IndexOf(FConfig.LastProfile);
+  UpdateControls;
+end;
+
+procedure TfrmMain.cbbProfileSelect(Sender: TObject);
+begin
+  ShowSettings(FConfig.Find(cbbProfile.Text).Settings);
+  UpdateControls;
+  FConfig.LastProfile := cbbProfile.Text;
+  SaveConfig;
+end;
+
+procedure TfrmMain.actProfileSaveExecute(Sender: TObject);
+var
+  LName: string;
+begin
+  // The name of the selected one saves over it, another makes a new one
+  LName := cbbProfile.Text;
+  if not InputQuery('Save profile', 'Name', LName) or (LName.Trim = '') then
+    Exit;
+
+  LName := LName.Trim;
+  FConfig.Put(LName, ReadSettings);
+  FConfig.LastProfile := LName;
+  ShowProfiles;
+  SaveConfig;
+  SetStatus(Format('Profile %s saved', [LName]));
+end;
+
+procedure TfrmMain.actProfileDeleteExecute(Sender: TObject);
+var
+  LName: string;
+begin
+  LName := cbbProfile.Text;
+  if MessageDlg(Format('Delete the profile %s?', [LName]), mtConfirmation, [mbYes, mbNo], 0) <> mrYes then
+    Exit;
+
+  FConfig.Delete(LName);
+  FConfig.LastProfile := '';
+  ShowProfiles;
+  SaveConfig;
+  SetStatus(Format('Profile %s deleted', [LName]));
+end;
+
+procedure TfrmMain.actProfileImportExecute(Sender: TObject);
+var
+  LClient: TClientConfig;
+  LImported: TImportedServers;
+  LWarning, LOutcome: string;
+begin
+  // Where Claude Desktop has its own
+  if dlgImport.InitialDir = '' then
+    dlgImport.InitialDir := TPath.Combine(TPath.GetHomePath, 'Claude');
+  if not dlgImport.Execute then
+    Exit;
+
+  LClient := TClientConfig.Create;
+  try
+    LClient.LoadFromFile(dlgImport.FileName);
+    for LWarning in LClient.Warnings do
+      Log('Import: ' + OneLine(LWarning));
+    LImported := FConfig.Import(LClient);
+  finally
+    LClient.Free;
+  end;
+
+  LOutcome := 'Nothing imported';
+  if Length(LImported.Added) > 0 then
+    LOutcome := 'Imported: ' + string.Join(', ', LImported.Added);
+  if Length(LImported.Present) > 0 then
+    LOutcome := LOutcome + '; already here: ' + string.Join(', ', LImported.Present);
+  if Length(LImported.Unsupported) > 0 then
+    LOutcome := LOutcome + '; not supported: ' + string.Join(', ', LImported.Unsupported);
+  Log(LOutcome);
+  SetStatus(LOutcome);
+
+  if Length(LImported.Added) > 0 then
+  begin
+    FConfig.LastProfile := LImported.Added[0];
+    ShowProfiles;
+    ShowSettings(FConfig.Find(FConfig.LastProfile).Settings);
+    SaveConfig;
+  end;
+end;
+
+procedure TfrmMain.actExportExecute(Sender: TObject);
+var
+  LDefinitions: TDefinitionsFile;
+  LName: string;
+  LChar: Char;
+begin
+  // The server chose its name with no thought for file names
+  LName := FConnection.Client.ServerInfo.Name;
+  for LChar in TPath.GetInvalidFileNameChars do
+    LName := LName.Replace(LChar, '_');
+  dlgExport.FileName := LName + '.json';
+  if not dlgExport.Execute then
+    Exit;
+
+  LDefinitions := TDefinitionsFile.Create;
+  try
+    LDefinitions.Capture(FConnection);
+    LDefinitions.SaveToFile(dlgExport.FileName);
+  finally
+    LDefinitions.Free;
+  end;
+  SetStatus('Definitions exported to ' + dlgExport.FileName);
 end;
 
 procedure TfrmMain.btnBrowseClick(Sender: TObject);
@@ -555,6 +789,9 @@ begin
   ClearViews;
   // Another server may have a tool or a prompt of the same name
   FArguments.Clear;
+  edtToolFilter.Clear;
+  edtResourceFilter.Clear;
+  edtPromptFilter.Clear;
   FConnection := TExplorerConnection.Create(ReadSettings, Log, Trace);
 
   RunWork('Connecting...',
@@ -618,6 +855,8 @@ end;
 
 procedure TfrmMain.ClearViews;
 begin
+  FListsShown := False;
+
   lvServer.Items.Clear;
   memInstructions.Clear;
 
@@ -650,6 +889,11 @@ end;
 
 procedure TfrmMain.ShowConnection;
 begin
+  FListsShown := True;
+  ShowErrors(memToolInfo, [TExplorerSection.Tools]);
+  ShowErrors(memResourceInfo, [TExplorerSection.Resources, TExplorerSection.Templates]);
+  ShowErrors(memPromptInfo, [TExplorerSection.Prompts]);
+
   ShowServer;
   ShowTools;
   ShowResources;
@@ -717,92 +961,151 @@ begin
   memInstructions.Text := AdjustLineBreaks(LClient.Instructions, tlbsCRLF);
 end;
 
-function TfrmMain.ShowSections(ATab: TTabSheet; AInfo: TMemo; const ATitle: string;
-  const ASections: array of TExplorerSection; ACount: Integer): Boolean;
+procedure TfrmMain.ShowErrors(AInfo: TMemo; const ASections: array of TExplorerSection);
+var
+  LSection: TExplorerSection;
+begin
+  for LSection in ASections do
+    if FConnection.SectionState[LSection] = TExplorerSectionState.Failed then
+      AInfo.Lines.Add(AdjustLineBreaks(FConnection.SectionError[LSection], tlbsCRLF));
+end;
+
+procedure TfrmMain.ShowSections(ATab: TTabSheet; AList: TListView; const ATitle: string;
+  const ASections: array of TExplorerSection; ATotal: Integer; ACurrent: TObject);
 var
   LSection: TExplorerSection;
   LFailed, LLoaded: Boolean;
+  LItem: TListItem;
 begin
   LFailed := False;
   LLoaded := False;
-
   for LSection in ASections do
     case FConnection.SectionState[LSection] of
-      TExplorerSectionState.Loaded:
-        LLoaded := True;
-      TExplorerSectionState.Failed:
-      begin
-        LFailed := True;
-        AInfo.Lines.Add(AdjustLineBreaks(FConnection.SectionError[LSection], tlbsCRLF));
-      end;
+      TExplorerSectionState.Loaded: LLoaded := True;
+      TExplorerSectionState.Failed: LFailed := True;
     end;
 
   if LFailed then
     ATab.Caption := ATitle + ' (error)'
-  else if LLoaded then
-    ATab.Caption := Format('%s (%d)', [ATitle, ACount])
+  else if not LLoaded then
+    ATab.Caption := ATitle + ' (n/a)'
+  else if AList.Items.Count < ATotal then
+    ATab.Caption := Format('%s (%d of %d)', [ATitle, AList.Items.Count, ATotal])
   else
-    ATab.Caption := ATitle + ' (n/a)';
+    ATab.Caption := Format('%s (%d)', [ATitle, ATotal]);
 
-  // An error stays on screen until an item is chosen
-  Result := not LFailed;
+  if AList.Items.Count = 0 then
+    Exit;
+
+  LItem := nil;
+  if Assigned(ACurrent) then
+    // Not there when it is filtered out: its details stay, with no row selected
+    LItem := AList.FindData(0, ACurrent, True, False)
+  else if not LFailed then
+    // An error stays on screen until an item is chosen
+    LItem := AList.Items[0];
+
+  if Assigned(LItem) then
+  begin
+    LItem.Selected := True;
+    LItem.MakeVisible(False);
+  end;
 end;
 
 procedure TfrmMain.ShowTools;
 var
   LTool: TMCPTool;
+  LTotal: Integer;
 begin
+  LTotal := 0;
   lvTools.Items.BeginUpdate;
   try
+    lvTools.Items.Clear;
     if Assigned(FConnection.Tools) then
+    begin
+      LTotal := FConnection.Tools.Count;
       for LTool in FConnection.Tools do
-        AddRow(lvTools, [LTool.Name, OneLine(LTool.Description.GetValueOrDefault(''))], LTool);
+        AddMatch(lvTools, Trim(edtToolFilter.Text), [LTool.Name, OneLine(LTool.Description.GetValueOrDefault(''))], LTool);
+    end;
   finally
     lvTools.Items.EndUpdate;
   end;
 
-  if ShowSections(tsTools, memToolInfo, 'Tools', [TExplorerSection.Tools], lvTools.Items.Count) then
-    SelectFirstItem(lvTools);
+  ShowSections(tsTools, lvTools, 'Tools', [TExplorerSection.Tools], LTotal, FCallTool);
 end;
 
 procedure TfrmMain.ShowResources;
 var
   LResource: TMCPResource;
   LTemplate: TMCPResourceTemplate;
+  LFilter: string;
+  LTotal: Integer;
 begin
+  LTotal := 0;
+  LFilter := Trim(edtResourceFilter.Text);
   lvResources.Items.BeginUpdate;
   try
+    lvResources.Items.Clear;
     if Assigned(FConnection.Resources) then
+    begin
+      Inc(LTotal, FConnection.Resources.Count);
       for LResource in FConnection.Resources do
-        AddRow(lvResources, ['Resource', LResource.Name, LResource.Uri], LResource);
+        AddMatch(lvResources, LFilter, ['Resource', LResource.Name, LResource.Uri], LResource);
+    end;
 
     if Assigned(FConnection.Templates) then
+    begin
+      Inc(LTotal, FConnection.Templates.Count);
       for LTemplate in FConnection.Templates do
-        AddRow(lvResources, ['Template', LTemplate.Name, LTemplate.UriTemplate.GetValueOrDefault('')], LTemplate);
+        AddMatch(lvResources, LFilter, ['Template', LTemplate.Name, LTemplate.UriTemplate.GetValueOrDefault('')], LTemplate);
+    end;
   finally
     lvResources.Items.EndUpdate;
   end;
 
-  if ShowSections(tsResources, memResourceInfo, 'Resources', [TExplorerSection.Resources, TExplorerSection.Templates],
-    lvResources.Items.Count) then
-    SelectFirstItem(lvResources);
+  ShowSections(tsResources, lvResources, 'Resources', [TExplorerSection.Resources, TExplorerSection.Templates], LTotal,
+    FResource);
 end;
 
 procedure TfrmMain.ShowPrompts;
 var
   LPrompt: TMCPPrompt;
+  LTotal: Integer;
 begin
+  LTotal := 0;
   lvPrompts.Items.BeginUpdate;
   try
+    lvPrompts.Items.Clear;
     if Assigned(FConnection.Prompts) then
+    begin
+      LTotal := FConnection.Prompts.Count;
       for LPrompt in FConnection.Prompts do
-        AddRow(lvPrompts, [LPrompt.Name, OneLine(LPrompt.Description.GetValueOrDefault(''))], LPrompt);
+        AddMatch(lvPrompts, Trim(edtPromptFilter.Text), [LPrompt.Name, OneLine(LPrompt.Description.GetValueOrDefault(''))],
+          LPrompt);
+    end;
   finally
     lvPrompts.Items.EndUpdate;
   end;
 
-  if ShowSections(tsPrompts, memPromptInfo, 'Prompts', [TExplorerSection.Prompts], lvPrompts.Items.Count) then
-    SelectFirstItem(lvPrompts);
+  ShowSections(tsPrompts, lvPrompts, 'Prompts', [TExplorerSection.Prompts], LTotal, FPrompt);
+end;
+
+procedure TfrmMain.edtToolFilterChange(Sender: TObject);
+begin
+  if FListsShown then
+    ShowTools;
+end;
+
+procedure TfrmMain.edtResourceFilterChange(Sender: TObject);
+begin
+  if FListsShown then
+    ShowResources;
+end;
+
+procedure TfrmMain.edtPromptFilterChange(Sender: TObject);
+begin
+  if FListsShown then
+    ShowPrompts;
 end;
 
 procedure TfrmMain.ShowChecks;
@@ -842,24 +1145,50 @@ end;
 
 procedure TfrmMain.lvChecksDblClick(Sender: TObject);
 var
+  LData: TObject;
+  LTab: TTabSheet;
   LList: TListView;
+  LFilter: TEdit;
   LItem: TListItem;
 begin
   // To the item the finding is about. One about the server or a whole list has none.
   if not Assigned(lvChecks.Selected) or not Assigned(lvChecks.Selected.Data) then
     Exit;
 
-  for LList in TArray<TListView>.Create(lvTools, lvResources, lvPrompts) do
+  LData := TObject(lvChecks.Selected.Data);
+  if LData is TMCPTool then
   begin
-    LItem := LList.FindData(0, lvChecks.Selected.Data, True, False);
-    if Assigned(LItem) then
-    begin
-      pcMain.ActivePage := LList.Parent as TTabSheet;
-      LItem.Selected := True;
-      LItem.MakeVisible(False);
-      LList.SetFocus;
-      Exit;
-    end;
+    LTab := tsTools;
+    LList := lvTools;
+    LFilter := edtToolFilter;
+  end
+  else if LData is TMCPPrompt then
+  begin
+    LTab := tsPrompts;
+    LList := lvPrompts;
+    LFilter := edtPromptFilter;
+  end
+  else
+  begin
+    LTab := tsResources;
+    LList := lvResources;
+    LFilter := edtResourceFilter;
+  end;
+
+  LItem := LList.FindData(0, LData, True, False);
+  if not Assigned(LItem) then
+  begin
+    // Filtered out
+    LFilter.Clear;
+    LItem := LList.FindData(0, LData, True, False);
+  end;
+
+  if Assigned(LItem) then
+  begin
+    pcMain.ActivePage := LTab;
+    LItem.Selected := True;
+    LItem.MakeVisible(False);
+    LList.SetFocus;
   end;
 end;
 
@@ -872,6 +1201,10 @@ begin
     Exit;
 
   LTool := TMCPTool(Item.Data);
+  // Selected again after a filter: what is in the Call tab stays
+  if LTool = FCallTool then
+    Exit;
+
   memToolInfo.Text := TDescribe.Tool(LTool);
   memToolJSON.Text := TDescribe.Definition(LTool);
   SetCallTool(LTool);
@@ -1181,6 +1514,9 @@ begin
     Exit;
 
   LItem := TObject(Item.Data);
+  if LItem = FResource then
+    Exit;
+
   if LItem is TMCPResource then
     memResourceInfo.Text := TDescribe.Resource(TMCPResource(LItem))
   else
@@ -1301,6 +1637,9 @@ begin
     Exit;
 
   LPrompt := TMCPPrompt(Item.Data);
+  if LPrompt = FPrompt then
+    Exit;
+
   memPromptInfo.Text := TDescribe.Prompt(LPrompt);
   memPromptJSON.Text := TDescribe.Definition(LPrompt);
   SetPrompt(LPrompt);

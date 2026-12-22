@@ -2,10 +2,10 @@ object frmMain: TfrmMain
   Left = 0
   Top = 0
   Caption = 'MCP Explorer'
-  ClientHeight = 720
+  ClientHeight = 756
   ClientWidth = 1040
   Color = clBtnFace
-  Constraints.MinHeight = 560
+  Constraints.MinHeight = 596
   Constraints.MinWidth = 860
   Font.Charset = DEFAULT_CHARSET
   Font.Color = clWindowText
@@ -21,14 +21,76 @@ object frmMain: TfrmMain
     Left = 0
     Top = 0
     Width = 1040
-    Height = 200
+    Height = 236
     Align = alTop
     BevelOuter = bvNone
     TabOrder = 0
+    object pnlProfile: TPanel
+      Left = 0
+      Top = 0
+      Width = 1040
+      Height = 36
+      Align = alTop
+      BevelOuter = bvNone
+      TabOrder = 0
+      DesignSize = (
+        1040
+        36)
+      object lblProfile: TLabel
+        Left = 24
+        Top = 13
+        Width = 34
+        Height = 15
+        Caption = 'P&rofile'
+        FocusControl = cbbProfile
+      end
+      object cbbProfile: TComboBox
+        Left = 108
+        Top = 10
+        Width = 300
+        Height = 23
+        Style = csDropDownList
+        TabOrder = 0
+        OnSelect = cbbProfileSelect
+      end
+      object btnProfileSave: TButton
+        Left = 414
+        Top = 9
+        Width = 81
+        Height = 25
+        Action = actProfileSave
+        TabOrder = 1
+      end
+      object btnProfileDelete: TButton
+        Left = 501
+        Top = 9
+        Width = 81
+        Height = 25
+        Action = actProfileDelete
+        TabOrder = 2
+      end
+      object btnProfileImport: TButton
+        Left = 588
+        Top = 9
+        Width = 81
+        Height = 25
+        Action = actProfileImport
+        TabOrder = 3
+      end
+      object btnExport: TButton
+        Left = 846
+        Top = 9
+        Width = 178
+        Height = 25
+        Action = actExport
+        Anchors = [akTop, akRight]
+        TabOrder = 4
+      end
+    end
     object pcTransport: TPageControl
       AlignWithMargins = True
       Left = 8
-      Top = 8
+      Top = 44
       Width = 822
       Height = 192
       Margins.Left = 8
@@ -37,7 +99,7 @@ object frmMain: TfrmMain
       Margins.Bottom = 0
       ActivePage = tsHTTP
       Align = alClient
-      TabOrder = 0
+      TabOrder = 1
       object tsHTTP: TTabSheet
         Caption = 'HTTP'
         DesignSize = (
@@ -185,12 +247,12 @@ object frmMain: TfrmMain
     end
     object pnlActions: TPanel
       Left = 830
-      Top = 0
+      Top = 36
       Width = 210
       Height = 200
       Align = alRight
       BevelOuter = bvNone
-      TabOrder = 1
+      TabOrder = 2
       object lblProtocol: TLabel
         Left = 16
         Top = 12
@@ -269,7 +331,7 @@ object frmMain: TfrmMain
   object pcMain: TPageControl
     AlignWithMargins = True
     Left = 8
-    Top = 208
+    Top = 244
     Width = 1024
     Height = 485
     Margins.Left = 8
@@ -341,27 +403,47 @@ object frmMain: TfrmMain
     object tsTools: TTabSheet
       Caption = 'Tools'
       ImageIndex = 1
-      object lvTools: TListView
+      object pnlTools: TPanel
         Left = 0
         Top = 0
         Width = 440
         Height = 455
         Align = alLeft
-        Columns = <
-          item
-            Caption = 'Name'
-            Width = 190
-          end
-          item
-            Caption = 'Description'
-            Width = 225
-          end>
-        HideSelection = False
-        ReadOnly = True
-        RowSelect = True
+        BevelOuter = bvNone
         TabOrder = 0
-        ViewStyle = vsReport
-        OnSelectItem = lvToolsSelectItem
+        object edtToolFilter: TEdit
+          AlignWithMargins = True
+          Left = 3
+          Top = 3
+          Width = 434
+          Height = 23
+          Align = alTop
+          TabOrder = 0
+          TextHint = 'Filter'
+          OnChange = edtToolFilterChange
+        end
+        object lvTools: TListView
+          Left = 0
+          Top = 29
+          Width = 440
+          Height = 426
+          Align = alClient
+          Columns = <
+            item
+              Caption = 'Name'
+              Width = 190
+            end
+            item
+              Caption = 'Description'
+              Width = 225
+            end>
+          HideSelection = False
+          ReadOnly = True
+          RowSelect = True
+          TabOrder = 1
+          ViewStyle = vsReport
+          OnSelectItem = lvToolsSelectItem
+        end
       end
       object splTools: TSplitter
         Left = 440
@@ -635,31 +717,51 @@ object frmMain: TfrmMain
     object tsResources: TTabSheet
       Caption = 'Resources'
       ImageIndex = 2
-      object lvResources: TListView
+      object pnlResources: TPanel
         Left = 0
         Top = 0
         Width = 440
         Height = 455
         Align = alLeft
-        Columns = <
-          item
-            Caption = 'Kind'
-            Width = 70
-          end
-          item
-            Caption = 'Name'
-            Width = 140
-          end
-          item
-            Caption = 'URI'
-            Width = 205
-          end>
-        HideSelection = False
-        ReadOnly = True
-        RowSelect = True
+        BevelOuter = bvNone
         TabOrder = 0
-        ViewStyle = vsReport
-        OnSelectItem = lvResourcesSelectItem
+        object edtResourceFilter: TEdit
+          AlignWithMargins = True
+          Left = 3
+          Top = 3
+          Width = 434
+          Height = 23
+          Align = alTop
+          TabOrder = 0
+          TextHint = 'Filter'
+          OnChange = edtResourceFilterChange
+        end
+        object lvResources: TListView
+          Left = 0
+          Top = 29
+          Width = 440
+          Height = 426
+          Align = alClient
+          Columns = <
+            item
+              Caption = 'Kind'
+              Width = 70
+            end
+            item
+              Caption = 'Name'
+              Width = 140
+            end
+            item
+              Caption = 'URI'
+              Width = 205
+            end>
+          HideSelection = False
+          ReadOnly = True
+          RowSelect = True
+          TabOrder = 1
+          ViewStyle = vsReport
+          OnSelectItem = lvResourcesSelectItem
+        end
       end
       object splResources: TSplitter
         Left = 440
@@ -815,27 +917,47 @@ object frmMain: TfrmMain
     object tsPrompts: TTabSheet
       Caption = 'Prompts'
       ImageIndex = 3
-      object lvPrompts: TListView
+      object pnlPrompts: TPanel
         Left = 0
         Top = 0
         Width = 440
         Height = 455
         Align = alLeft
-        Columns = <
-          item
-            Caption = 'Name'
-            Width = 190
-          end
-          item
-            Caption = 'Description'
-            Width = 225
-          end>
-        HideSelection = False
-        ReadOnly = True
-        RowSelect = True
+        BevelOuter = bvNone
         TabOrder = 0
-        ViewStyle = vsReport
-        OnSelectItem = lvPromptsSelectItem
+        object edtPromptFilter: TEdit
+          AlignWithMargins = True
+          Left = 3
+          Top = 3
+          Width = 434
+          Height = 23
+          Align = alTop
+          TabOrder = 0
+          TextHint = 'Filter'
+          OnChange = edtPromptFilterChange
+        end
+        object lvPrompts: TListView
+          Left = 0
+          Top = 29
+          Width = 440
+          Height = 426
+          Align = alClient
+          Columns = <
+            item
+              Caption = 'Name'
+              Width = 190
+            end
+            item
+              Caption = 'Description'
+              Width = 225
+            end>
+          HideSelection = False
+          ReadOnly = True
+          RowSelect = True
+          TabOrder = 1
+          ViewStyle = vsReport
+          OnSelectItem = lvPromptsSelectItem
+        end
       end
       object splPrompts: TSplitter
         Left = 440
@@ -1185,7 +1307,7 @@ object frmMain: TfrmMain
   end
   object sbStatus: TStatusBar
     Left = 0
-    Top = 701
+    Top = 737
     Width = 1040
     Height = 19
     Panels = <>
@@ -1210,6 +1332,22 @@ object frmMain: TfrmMain
     object actCancel: TAction
       Caption = 'Cancel'
       OnExecute = actCancelExecute
+    end
+    object actProfileSave: TAction
+      Caption = 'Save...'
+      OnExecute = actProfileSaveExecute
+    end
+    object actProfileDelete: TAction
+      Caption = 'Delete'
+      OnExecute = actProfileDeleteExecute
+    end
+    object actProfileImport: TAction
+      Caption = 'Import...'
+      OnExecute = actProfileImportExecute
+    end
+    object actExport: TAction
+      Caption = 'Export definitions...'
+      OnExecute = actExportExecute
     end
     object actToolCall: TAction
       Caption = 'Call'
@@ -1245,6 +1383,20 @@ object frmMain: TfrmMain
     Options = [ofHideReadOnly, ofPathMustExist, ofFileMustExist, ofEnableSizing]
     Left = 720
     Top = 304
+  end
+  object dlgImport: TOpenDialog
+    Filter = 'MCP client configurations (*.json)|*.json|All files (*.*)|*.*'
+    Options = [ofHideReadOnly, ofPathMustExist, ofFileMustExist, ofEnableSizing]
+    Title = 'Import the servers of an MCP client'
+    Left = 640
+    Top = 432
+  end
+  object dlgExport: TSaveDialog
+    DefaultExt = 'json'
+    Filter = 'JSON (*.json)|*.json|All files (*.*)|*.*'
+    Options = [ofOverwritePrompt, ofHideReadOnly, ofPathMustExist, ofEnableSizing]
+    Left = 720
+    Top = 432
   end
   object dlgResource: TSaveDialog
     Filter = 'All files (*.*)|*.*'

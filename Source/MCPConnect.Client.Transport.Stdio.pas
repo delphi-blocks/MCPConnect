@@ -30,6 +30,7 @@ resourcestring
   SMCPStdioPipeFailed = 'Could not create the stdio pipes: Windows error %d';
   SMCPStdioStartFailed = 'Could not start the stdio server [%s]: Windows error %d';
   SMCPStdioWriteFailed = 'Could not write to the stdio server: Windows error %d';
+  SMCPStdioEnded = 'The stdio server closed its output';
   SMCPStdioClosed = 'The stdio transport is closed';
   SMCPStdioBatchArgument = 'An argument for the batch file [%s] contains a line break or a NUL, which cmd cannot pass on';
   SMCPStdioBatchBackslashQuote = 'An argument for the batch file [%s] has a backslash right before a double quote, ' +
@@ -64,7 +65,8 @@ type
   ///   The pipe handles are closed by the destructor, after the connection
   ///   has joined its reader.
   /// </remarks>
-  TMCPStdioTransport = class(TInterfacedObject, IJRPCMessageTransport, IMCPServerOutputTransport)
+  TMCPStdioTransport = class(TInterfacedObject, IJRPCMessageTransport, IMCPServerOutputTransport,
+    IMCPTraceableTransport)
   private
     FProcess: THandle;
     FJob: THandle;
@@ -76,6 +78,8 @@ type
     FStderrThread: TThread;
     FStderrTail: TBytes;
     FStderrCut: Boolean;
+    FStderrLine: TBytes;
+    FTracer: TMCPTracer;
     FStderrLock: TCriticalSection;
     FStderrDone: TEvent;
     FEnded: Boolean;
@@ -90,6 +94,9 @@ type
     function ExtractLine(out AText: string): Boolean;
     procedure StartDrainStderr;
     procedure KeepStderr(const ABuffer: array of Byte; ACount: Integer);
+    procedure TraceStderr(const ABuffer: array of Byte; ACount: Integer);
+    procedure FlushStderrLine;
+    class function DecodeOutput(const ABytes: TBytes): string; static;
   public
     /// <summary>
     ///   Starts ACommandLine, with its standard streams redirected to the
@@ -191,6 +198,11 @@ type
     /// </summary>
     function FailureOutput: string;
 
+    /// <summary>
+    ///   Who is told about every message and every line of stderr; nil to stop. TMCPClient.OnTrace sets it.
+    /// </summary>
+    procedure SetTraceHandler(const AHandler: TMCPTraceHandler);
+
     /// <summary>The child's process id, or 0 when it is not running.</summary>
     function ProcessId: Cardinal;
 
@@ -206,6 +218,9 @@ implementation
 const
   // Enough for an error and the first lines of its stack
   STDERR_TAIL_SIZE = 4096;
+
+  // A line of stderr longer than this is traced in pieces: a server that never breaks one must not fill the memory
+  STDERR_LINE_SIZE = 65536;
 
   // How long FailureOutput waits for the rest of stderr once stdout has ended: the two pipes are read
   // by two threads, and something the child left running may hold stderr open
@@ -252,7 +267,9 @@ begin
       if LRead = 0 then
         Break;
       FTransport.KeepStderr(LBuffer, LRead);
+      FTransport.TraceStderr(LBuffer, LRead);
     end;
+    FTransport.FlushStderrLine;
   finally
     FTransport.FStderrDone.SetEvent;
   end;
@@ -291,6 +308,7 @@ begin
   FSendLock := TCriticalSection.Create;
   FStderrLock := TCriticalSection.Create;
   FStderrDone := TEvent.Create(nil, True, False, '');
+  FTracer := TMCPTracer.Create;
   FProcess := 0;
   FJob := 0;
   FStdin := 0;
@@ -628,6 +646,7 @@ begin
   if FJob <> 0 then
     CloseHandle(FJob);
 
+  FTracer.Free;
   FStderrDone.Free;
   FStderrLock.Free;
   FSendLock.Free;
@@ -697,12 +716,86 @@ begin
   end;
 end;
 
+procedure TMCPStdioTransport.SetTraceHandler(const AHandler: TMCPTraceHandler);
+begin
+  FTracer.Handler := AHandler;
+end;
+
+procedure TMCPStdioTransport.TraceStderr(const ABuffer: array of Byte; ACount: Integer);
+var
+  LIndex, LStart: Integer;
+
+  procedure Take(AEnd: Integer);
+  var
+    LOld: Integer;
+  begin
+    if AEnd <= LStart then
+      Exit;
+    LOld := Length(FStderrLine);
+    SetLength(FStderrLine, LOld + AEnd - LStart);
+    Move(ABuffer[LStart], FStderrLine[LOld], AEnd - LStart);
+  end;
+
+begin
+  // Only the stderr thread touches FStderrLine
+  if not FTracer.Active then
+  begin
+    FStderrLine := nil;
+    Exit;
+  end;
+
+  LStart := 0;
+  for LIndex := 0 to ACount - 1 do
+    if ABuffer[LIndex] = 10 then
+    begin
+      Take(LIndex);
+      FlushStderrLine;
+      LStart := LIndex + 1;
+    end;
+  Take(ACount);
+
+  if Length(FStderrLine) >= STDERR_LINE_SIZE then
+    FlushStderrLine;
+end;
+
+procedure TMCPStdioTransport.FlushStderrLine;
+var
+  LText: string;
+begin
+  LText := DecodeOutput(FStderrLine).TrimRight;
+  FStderrLine := nil;
+  if LText <> '' then
+    FTracer.Emit(TMCPTraceKind.ServerOutput, LText);
+end;
+
+class function TMCPStdioTransport.DecodeOutput(const ABytes: TBytes): string;
+var
+  LEncoding: TEncoding;
+begin
+  if Length(ABytes) = 0 then
+    Exit('');
+
+  try
+    Result := TEncoding.UTF8.GetString(ABytes);
+  except
+    on EEncodingError do
+    begin
+      // Not UTF-8: cmd and most console programs write in the OEM code page
+      LEncoding := TEncoding.GetEncoding(GetOEMCP);
+      try
+        Result := LEncoding.GetString(ABytes);
+      finally
+        LEncoding.Free;
+      end;
+    end;
+  end;
+end;
+
 function TMCPStdioTransport.FailureOutput: string;
 var
   LTail: TBytes;
   LCut: Boolean;
   LStart: Integer;
-  LEncoding: TEncoding;
 begin
   Result := '';
   if FClosed or not FEnded then
@@ -733,24 +826,7 @@ begin
     Delete(LTail, 0, LStart);
   end;
 
-  if Length(LTail) = 0 then
-    Exit;
-
-  try
-    Result := TEncoding.UTF8.GetString(LTail);
-  except
-    on EEncodingError do
-    begin
-      // Not UTF-8: cmd and most console programs write in the OEM code page
-      LEncoding := TEncoding.GetEncoding(GetOEMCP);
-      try
-        Result := LEncoding.GetString(LTail);
-      finally
-        LEncoding.Free;
-      end;
-    end;
-  end;
-  Result := Result.Trim;
+  Result := DecodeOutput(LTail).Trim;
 end;
 
 function TMCPStdioTransport.ExtractLine(out AText: string): Boolean;
@@ -820,9 +896,16 @@ begin
   while True do
   begin
     if ExtractLine(AText) then
+    begin
+      if AText <> '' then
+        FTracer.Emit(TMCPTraceKind.Received, AText);
       Exit(True);
+    end;
     if not ReadChunk then
     begin
+      // Not when it was closed from this side: that is no news
+      if not FClosed then
+        FTracer.Emit(TMCPTraceKind.Failed, SMCPStdioEnded);
       FEnded := True;
       Exit(False);
     end;
@@ -839,6 +922,9 @@ begin
 
   LBytes := TEncoding.UTF8.GetBytes(AText + #10);
 
+  // Before the write: the answer may be read, and traced, before it returns
+  FTracer.Emit(TMCPTraceKind.Sent, AText);
+
   FSendLock.Enter;
   try
     if not WriteFile(FStdin, LBytes[0], Length(LBytes), LWritten, nil) or
@@ -847,6 +933,7 @@ begin
       LError := GetLastError;
       // The child is gone, whether or not the reader has seen it yet
       FEnded := True;
+      FTracer.Emit(TMCPTraceKind.Failed, Format(SMCPStdioWriteFailed, [LError]));
       raise EJRPCClientError.CreateFmt(SMCPStdioWriteFailed, [LError]);
     end;
   finally

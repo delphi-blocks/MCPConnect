@@ -37,6 +37,7 @@ This feature is under development on the `feature/mcp-2026-07-28` branch. Names 
 | Cancellation on timeout | `notifications/cancelled` | `CallTimeout` (stdio) |
 | Cancel calls in progress | stream close / `notifications/cancelled` | `Cancel` (any thread) |
 | Header mirroring | `x-mcp-header` → `Mcp-Param-*` | automatic over HTTP |
+| Trace the traffic | — | `OnTrace` |
 | Any other method | — | `Call`, `ExecuteAs<T>` |
 
 ## Setup
@@ -585,6 +586,39 @@ begin
   end;
 end;
 ```
+
+## Tracing the Traffic
+
+`OnTrace` reports every message as it travels, with what the transport knows around it: enough for a traffic log or a debugger. Assign it before `Connect` to see the handshake too.
+
+```pascal
+LClient.OnTrace :=
+  procedure(const AEvent: TMCPTraceEvent)
+  begin
+    case AEvent.Kind of
+      TMCPTraceKind.Sent:         Log('--> ' + AEvent.Text);
+      TMCPTraceKind.Received:     Log('<-- ' + AEvent.Text);
+      TMCPTraceKind.Response:     Log(Format('HTTP %d, %d ms', [AEvent.StatusCode, AEvent.ElapsedMs]));
+      TMCPTraceKind.ServerOutput: Log('stderr: ' + AEvent.Text);
+      TMCPTraceKind.Failed:       Log('failed: ' + AEvent.Text);
+    end;
+  end;
+```
+
+| Kind | Transport | What it carries |
+|---|---|---|
+| `Sent` | both | the JSON; over HTTP also `Method`, `URL` and `Headers` |
+| `Received` | both | one message, exactly as the server wrote it (over stdio even a line that is not JSON) |
+| `Response` | HTTP | `StatusCode`, `Headers`, and the body of a refusal that is not JSON-RPC |
+| `ServerOutput` | stdio | one line of the server's stderr, live |
+| `Failed` | both | a transport failure, an aborted request, a stdio server that closed its output |
+
+- **`Exchange`** numbers the HTTP requests, so that events of requests running together can be told apart. Over stdio it is 0: match on the JSON-RPC `id`.
+- **`Response` comes when the body has been read**: after the messages of an SSE answer, before the message of a plain JSON one. It is missing when the client raised on a message of an SSE answer, a JSON-RPC error included.
+- **Credentials in headers are masked** (`***`): `Authorization` (the scheme stays), `Mcp-Session-Id`, `Set-Cookie`, and every custom request header. The messages, the URL and stderr are **not**: a secret passed as an argument or in the query string shows.
+- **Threads**: the handler runs on the thread that sends or reads, possibly several at once, and holds the traffic up while it runs. Use `TThread.Queue` to reach the UI, never `Synchronize`: it deadlocks when the main thread is closing the client. An exception it raises is ignored.
+- **`Listen`** passes the current handler to the transport `TransportFactory` built, which keeps it until the subscription ends.
+- **A transport of your own** takes part by implementing `IMCPTraceableTransport`; `TMCPTracer` holds and calls the handler for it. Without it `OnTrace` is simply never called.
 
 ## Ownership at a Glance
 

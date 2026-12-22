@@ -20,7 +20,7 @@ interface
 
 uses
   System.SysUtils, System.Classes, System.SyncObjs, System.JSON,
-  System.Generics.Collections,
+  System.Generics.Collections, System.Diagnostics,
   System.Net.HttpClient, System.Net.URLClient,
 
   JRPC.Core,
@@ -42,6 +42,7 @@ resourcestring
   SMCPHTTPHeaderName = 'Custom header [%s] is not a valid HTTP header name';
   SMCPHTTPHeaderValue = 'Custom header [%s] has a line break or a control character in its value';
   SMCPHTTPHeaderReserved = 'Custom header [%s] is set by the transport itself and cannot be replaced';
+  SMCPHTTPAborted = 'The request was aborted by the client';
   SMCPHTTPHeaderAuthorization = 'Custom header [Authorization] conflicts with Token: set one or the other';
 
 type
@@ -97,8 +98,10 @@ type
     IJRPCStreamingTransport,
     IJRPCAbortableTransport,
     IMCPToolHeadersTransport,
-    IMCPLegacyTransport)
+    IMCPLegacyTransport,
+    IMCPTraceableTransport)
   private
+    FTracer: TMCPTracer;
     FLegacyLock: TCriticalSection;
     FLegacy: Boolean;
     FLegacyVersion: string;
@@ -111,6 +114,12 @@ type
     function BuildLegacyHeaders: TNetHeaders;
     function IsLegacy: Boolean;
     function PeerHandler: TMCPPeerRequestHandler;
+    procedure TraceSent(const AMethod, AText: string; const AHeaders: TNetHeaders; out AExchange: Integer;
+      out AWatch: TStopwatch);
+    procedure TraceResponse(AExchange: Integer; const AWatch: TStopwatch; const AResponse: IHTTPResponse;
+      const ABody: string);
+    procedure TraceText(AKind: TMCPTraceKind; AExchange: Integer; const AWatch: TStopwatch; const AText: string);
+    class function MaskedValue(const AHeader: TNameValuePair): string; static;
     procedure CaptureSession(const AResponse: IHTTPResponse);
     class function IsPeerRequest(const AJSON: string): Boolean; static;
   private
@@ -211,6 +220,11 @@ type
     /// </summary>
     procedure SetPeerRequestHandler(const AHandler: TMCPPeerRequestHandler);
 
+    /// <summary>
+    ///   Who is told about every request and answer; nil to stop. TMCPClient.OnTrace sets it.
+    /// </summary>
+    procedure SetTraceHandler(const AHandler: TMCPTraceHandler);
+
     property URL: string read FURL write FURL;
 
     /// <summary>
@@ -307,6 +321,11 @@ type
     ///   HTML page or a gateway's JSON is left for the status error.
     /// </summary>
     procedure Finish(AStatusCode: Integer);
+
+    /// <summary>
+    ///   The body collected so far when it is not a JSON-RPC message, for the trace of a refusal: Finish drops it.
+    /// </summary>
+    function RefusalText: string;
 
     property Stopped: Boolean read FStopped;
     property Emitted: Boolean read FEmitted;
@@ -617,6 +636,18 @@ begin
   end;
 end;
 
+function TMCPHTTPReceiver.RefusalText: string;
+begin
+  try
+    Result := BodyText.Trim;
+    if IsJsonRpcMessage(Result) then
+      Result := '';
+  except
+    // Not UTF-8: a page in some other encoding is not worth failing for
+    Result := '';
+  end;
+end;
+
 procedure TMCPHTTPReceiver.Finish(AStatusCode: Integer);
 var
   LText: string;
@@ -666,10 +697,12 @@ begin
   FRequestLock := TCriticalSection.Create;
   FLegacyLock := TCriticalSection.Create;
   FHeaders := TStringList.Create;
+  FTracer := TMCPTracer.Create;
 end;
 
 destructor TMCPHTTPTransport.Destroy;
 begin
+  FTracer.Free;
   FHeaders.Free;
   FPeerHandler := nil;
   FLegacyLock.Free;
@@ -678,6 +711,97 @@ begin
   FToolHeadersLock.Free;
   FToolHeaders.Free;
   inherited;
+end;
+
+procedure TMCPHTTPTransport.SetTraceHandler(const AHandler: TMCPTraceHandler);
+begin
+  FTracer.Handler := AHandler;
+end;
+
+class function TMCPHTTPTransport.MaskedValue(const AHeader: TNameValuePair): string;
+const
+  MASK = '***';
+  // What the transport itself sends and is no secret. Anything else in a request is the caller's: an API key, as likely
+  // as not.
+  PLAIN: array[0..4] of string = ('Content-Type', 'Accept', 'MCP-Protocol-Version', 'Mcp-Method', 'Mcp-Name');
+var
+  LName: string;
+  LSpace: Integer;
+begin
+  for LName in PLAIN do
+    if SameText(AHeader.Name, LName) then
+      Exit(AHeader.Value);
+  if AHeader.Name.StartsWith(MCP_HEADER_PARAM_PREFIX, True) then
+    Exit(AHeader.Value);
+
+  Result := MASK;
+  if SameText(AHeader.Name, 'Authorization') then
+  begin
+    LSpace := AHeader.Value.IndexOf(' ');
+    if LSpace > 0 then
+      Result := AHeader.Value.Substring(0, LSpace + 1) + MASK;
+  end;
+end;
+
+procedure TMCPHTTPTransport.TraceSent(const AMethod, AText: string; const AHeaders: TNetHeaders;
+  out AExchange: Integer; out AWatch: TStopwatch);
+var
+  LEvent: TMCPTraceEvent;
+  LHeader: TNameValuePair;
+begin
+  AExchange := TMCPTracer.NextExchange;
+  AWatch := TStopwatch.StartNew;
+  if not FTracer.Active then
+    Exit;
+
+  LEvent := Default(TMCPTraceEvent);
+  LEvent.Kind := TMCPTraceKind.Sent;
+  LEvent.Exchange := AExchange;
+  LEvent.Text := AText;
+  LEvent.Method := AMethod;
+  LEvent.URL := FURL;
+  for LHeader in AHeaders do
+    LEvent.Headers := LEvent.Headers + [TPair<string, string>.Create(LHeader.Name, MaskedValue(LHeader))];
+  FTracer.Emit(LEvent);
+end;
+
+procedure TMCPHTTPTransport.TraceResponse(AExchange: Integer; const AWatch: TStopwatch;
+  const AResponse: IHTTPResponse; const ABody: string);
+var
+  LEvent: TMCPTraceEvent;
+  LHeader: TNameValuePair;
+  LValue: string;
+begin
+  if not FTracer.Active or not Assigned(AResponse) then
+    Exit;
+
+  LEvent := Default(TMCPTraceEvent);
+  LEvent.Kind := TMCPTraceKind.Response;
+  LEvent.Exchange := AExchange;
+  LEvent.ElapsedMs := AWatch.ElapsedMilliseconds;
+  LEvent.Text := ABody;
+  LEvent.StatusCode := AResponse.StatusCode;
+  for LHeader in AResponse.Headers do
+  begin
+    LValue := LHeader.Value;
+    if SameText(LHeader.Name, 'Set-Cookie') or SameText(LHeader.Name, MCP_HEADER_SESSION_ID) then
+      LValue := MaskedValue(LHeader);
+    LEvent.Headers := LEvent.Headers + [TPair<string, string>.Create(LHeader.Name, LValue)];
+  end;
+  FTracer.Emit(LEvent);
+end;
+
+procedure TMCPHTTPTransport.TraceText(AKind: TMCPTraceKind; AExchange: Integer; const AWatch: TStopwatch;
+  const AText: string);
+var
+  LEvent: TMCPTraceEvent;
+begin
+  LEvent := Default(TMCPTraceEvent);
+  LEvent.Kind := AKind;
+  LEvent.Exchange := AExchange;
+  LEvent.ElapsedMs := AWatch.ElapsedMilliseconds;
+  LEvent.Text := AText;
+  FTracer.Emit(LEvent);
 end;
 
 procedure TMCPHTTPTransport.SetCurrentRequest(const ARequest: IHTTPRequest);
@@ -1161,6 +1285,9 @@ var
   LHeaders: TNetHeaders;
   LSession: string;
   LTimeout: Cardinal;
+  LResponse: IHTTPResponse;
+  LExchange: Integer;
+  LWatch: TStopwatch;
 begin
   LSession := LegacySessionId;
   if LSession = '' then
@@ -1180,17 +1307,21 @@ begin
   if (LTimeout = 0) or (LTimeout > 5000) then
     LTimeout := 5000;
 
+  TraceSent('DELETE', '', LHeaders, LExchange, LWatch);
   try
     LHTTP := THTTPClient.Create;
     try
       LHTTP.ConnectionTimeout := LTimeout;
       LHTTP.ResponseTimeout := LTimeout;
-      LHTTP.Delete(FURL, nil, LHeaders);
+      LResponse := LHTTP.Delete(FURL, nil, LHeaders);
+      TraceResponse(LExchange, LWatch, LResponse, '');
     finally
       LHTTP.Free;
     end;
   except
     // 405 (the server does not let clients end sessions), a dead server: nothing to do either way
+    on E: Exception do
+      TraceText(TMCPTraceKind.Failed, LExchange, LWatch, E.Message);
   end;
 end;
 
@@ -1241,26 +1372,34 @@ var
   LRequest: IHTTPRequest;
   LOnFrame: TJRPCFrameProc;
   LPeerHandler: TMCPPeerRequestHandler;
+  LHeaders: TNetHeaders;
+  LExchange: Integer;
+  LWatch: TStopwatch;
+  LBody: string;
 begin
   // A new call starts clean: Abort only speaks for the stream in progress.
   TInterlocked.Exchange(FAborted, 0);
 
-  LOnFrame := AOnFrame;
+  LExchange := 0;
   LPeerHandler := PeerHandler();
-  if IsLegacy and Assigned(LPeerHandler) then
-    // A legacy server asks for elicitation, sampling or roots in the middle of the answer: the
-    // request is answered with a POST of its own, and the stream goes on to the real answer.
-    LOnFrame :=
-      function(const AJSON: string): Boolean
-      begin
-        if IsPeerRequest(AJSON) then
-        begin
-          Send(LPeerHandler(AJSON));
-          Exit(True);
-        end;
+  if not IsLegacy then
+    LPeerHandler := nil;
 
-        Result := AOnFrame(AJSON);
+  LOnFrame :=
+    function(const AJSON: string): Boolean
+    begin
+      TraceText(TMCPTraceKind.Received, LExchange, LWatch, AJSON);
+
+      // A legacy server asks for elicitation, sampling or roots in the middle of the answer: the
+      // request is answered with a POST of its own, and the stream goes on to the real answer.
+      if Assigned(LPeerHandler) and IsPeerRequest(AJSON) then
+      begin
+        Send(LPeerHandler(AJSON));
+        Exit(True);
       end;
+
+      Result := AOnFrame(AJSON);
+    end;
 
   LReceiver := TMCPHTTPReceiver.Create(LOnFrame, @FAborted);
   LSink := TMCPHTTPSink.Create(LReceiver);
@@ -1284,7 +1423,9 @@ begin
           Exit;
 
         try
-          LResponse := LHTTP.Execute(LRequest, LSink, BuildHeaders(ARequest));
+          LHeaders := BuildHeaders(ARequest);
+          TraceSent('POST', ARequest, LHeaders, LExchange, LWatch);
+          LResponse := LHTTP.Execute(LRequest, LSink, LHeaders);
         except
           // A frame callback that raised - a remote error, an id mismatch, an
           // unreadable frame - is not a transport failure: let it through as
@@ -1295,7 +1436,12 @@ begin
           begin
             // Aborting the read is not a failure: the caller asked for it.
             if (FAborted <> 0) or LReceiver.Stopped then
+            begin
+              if FAborted <> 0 then
+                TraceText(TMCPTraceKind.Failed, LExchange, LWatch, SMCPHTTPAborted);
               Exit;
+            end;
+            TraceText(TMCPTraceKind.Failed, LExchange, LWatch, E.Message);
             raise EJRPCClientError.CreateFmt(SMCPHTTPTransportError,
               [FURL, E.Message]);
           end;
@@ -1310,10 +1456,18 @@ begin
     // A cancelled read can end without an exception: what it left half read
     // is not an answer.
     if FAborted <> 0 then
+    begin
+      TraceText(TMCPTraceKind.Failed, LExchange, LWatch, SMCPHTTPAborted);
       Exit;
+    end;
 
     if Assigned(LResponse) then
     begin
+      LBody := '';
+      if FTracer.Active and (LResponse.StatusCode >= 300) then
+        LBody := LReceiver.RefusalText;
+      TraceResponse(LExchange, LWatch, LResponse, LBody);
+
       if LResponse.StatusCode < 300 then
         CaptureSession(LResponse);
 
@@ -1353,7 +1507,12 @@ var
   LHTTP: THTTPClient;
   LSource: TStringStream;
   LResponse: IHTTPResponse;
+  LHeaders: TNetHeaders;
+  LExchange: Integer;
+  LWatch: TStopwatch;
+  LBody: string;
 begin
+  LHeaders := BuildHeaders(ARequest);
   LHTTP := THTTPClient.Create;
   try
     LHTTP.ConnectionTimeout := FTimeout;
@@ -1361,12 +1520,28 @@ begin
 
     LSource := TStringStream.Create(ARequest, TEncoding.UTF8);
     try
+      TraceSent('POST', ARequest, LHeaders, LExchange, LWatch);
       try
-        LResponse := LHTTP.Post(FURL, LSource, nil, BuildHeaders(ARequest));
+        LResponse := LHTTP.Post(FURL, LSource, nil, LHeaders);
       except
         on E: Exception do
+        begin
+          TraceText(TMCPTraceKind.Failed, LExchange, LWatch, E.Message);
           raise EJRPCClientError.CreateFmt(SMCPHTTPTransportError,
             [FURL, E.Message]);
+        end;
+      end;
+
+      if FTracer.Active and Assigned(LResponse) then
+      begin
+        LBody := '';
+        if LResponse.StatusCode >= 300 then
+        try
+          LBody := LResponse.ContentAsString(TEncoding.UTF8);
+        except
+          // Unreadable: the status says enough
+        end;
+        TraceResponse(LExchange, LWatch, LResponse, LBody);
       end;
     finally
       LSource.Free;

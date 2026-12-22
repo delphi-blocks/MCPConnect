@@ -227,6 +227,149 @@ type
   end;
 
   /// <summary>
+  ///   What a TMCPTraceEvent reports.
+  /// </summary>
+  TMCPTraceKind = (
+    /// <summary>
+    ///   A message is about to leave: Text is the JSON, empty for the DELETE that ends a legacy session. Over HTTP,
+    ///   Method, URL and Headers describe the request.
+    /// </summary>
+    Sent,
+
+    /// <summary>
+    ///   An HTTP answer: StatusCode and Headers. Text is the body of a refusal (300 or more) that is not a JSON-RPC
+    ///   message, empty otherwise.
+    /// </summary>
+    /// <remarks>
+    ///   The status is only known once the body has been read, so this follows the messages of an SSE answer and
+    ///   precedes the one of a plain JSON answer. It is missing when the client refused a message of an SSE answer by
+    ///   raising, a JSON-RPC error included: that ends the read before the status (always below 300) is known.
+    /// </remarks>
+    Response,
+
+    /// <summary>
+    ///   A message arrived: Text is what the server wrote, valid JSON or not.
+    /// </summary>
+    Received,
+
+    /// <summary>
+    ///   A line the server wrote to stderr (stdio only).
+    /// </summary>
+    ServerOutput,
+
+    /// <summary>
+    ///   The transport failed, the request was aborted, or a stdio server closed its output: Text says which.
+    /// </summary>
+    Failed);
+
+  /// <summary>
+  ///   One step of the traffic between the client and the server.
+  /// </summary>
+  TMCPTraceEvent = record
+    Kind: TMCPTraceKind;
+
+    /// <summary>
+    ///   The HTTP request this event belongs to, unique in the process: it ties an answer to its request when several
+    ///   run at once. 0 over stdio, where the JSON-RPC id does that.
+    /// </summary>
+    Exchange: Integer;
+
+    /// <summary>
+    ///   Milliseconds since the Sent event of the same exchange. 0 over stdio.
+    /// </summary>
+    ElapsedMs: Int64;
+
+    /// <summary>
+    ///   The message, as it travels. Never masked: arguments and results are shown whole.
+    /// </summary>
+    Text: string;
+
+    /// <summary>
+    ///   The HTTP method, POST or DELETE. Empty over stdio.
+    /// </summary>
+    Method: string;
+
+    /// <summary>
+    ///   The HTTP URL, as the transport was given it. Empty over stdio.
+    /// </summary>
+    URL: string;
+
+    /// <summary>
+    ///   The HTTP status, for Response only.
+    /// </summary>
+    StatusCode: Integer;
+
+    /// <summary>
+    ///   The HTTP headers, for Sent and Response. The values of credentials are replaced with "***": Authorization
+    ///   (the scheme stays), the session id, cookies and every custom request header.
+    /// </summary>
+    Headers: TArray<TPair<string, string>>;
+  end;
+
+  /// <summary>
+  ///   Called with each step of the traffic.
+  /// </summary>
+  /// <remarks>
+  ///   Runs on the thread that sends or reads, several at once included, and holds the traffic up until it returns: keep
+  ///   it short and thread safe. To reach the UI use TThread.Queue, never Synchronize, which deadlocks when the main
+  ///   thread is the one closing the client. An exception it raises is ignored: a trace never breaks a call.
+  /// </remarks>
+  TMCPTraceHandler = reference to procedure(const AEvent: TMCPTraceEvent);
+
+  /// <summary>
+  ///   A transport that can report its traffic.
+  /// </summary>
+  /// <remarks>
+  ///   Optional: over a transport that does not implement it, TMCPClient.OnTrace is never called. TMCPTracer is the
+  ///   ready-made half of an implementation.
+  /// </remarks>
+  IMCPTraceableTransport = interface
+  ['{D4A96F27-15BE-4C83-8E70-B93C52F1A6D8}']
+    /// <summary>
+    ///   Who is told about the traffic from now on; nil to stop. Any thread.
+    /// </summary>
+    procedure SetTraceHandler(const AHandler: TMCPTraceHandler);
+  end;
+
+  /// <summary>
+  ///   Holds the trace handler of a transport and calls it safely. Thread safe.
+  /// </summary>
+  TMCPTracer = class
+  private
+    class var FLastExchange: Integer;
+  private
+    FLock: TCriticalSection;
+    FHandler: TMCPTraceHandler;
+    function GetHandler: TMCPTraceHandler;
+    procedure SetHandler(const AValue: TMCPTraceHandler);
+  public
+    constructor Create;
+    destructor Destroy; override;
+
+    /// <summary>
+    ///   A new TMCPTraceEvent.Exchange.
+    /// </summary>
+    class function NextExchange: Integer; static;
+
+    /// <summary>
+    ///   True when somebody listens: what is only needed to build an event can be skipped otherwise.
+    /// </summary>
+    function Active: Boolean;
+
+    /// <summary>
+    ///   Calls the handler, if there is one. Never raises.
+    /// </summary>
+    procedure Emit(const AEvent: TMCPTraceEvent); overload;
+
+    /// <summary>
+    ///   Emits an event that is only a text.
+    /// </summary>
+    procedure Emit(AKind: TMCPTraceKind; const AText: string); overload;
+
+    property Handler: TMCPTraceHandler read GetHandler write SetHandler;
+  end;
+
+  /// <summary>
   ///   Called with an "elicitation/create" request from the server.
   /// </summary>
   /// <remarks>
@@ -387,6 +530,8 @@ type
     FJRPC: TJRPCClient;
     FConnection: TJRPCConnection;
     FServerOutput: IMCPServerOutputTransport;
+    FTraceable: IMCPTraceableTransport;
+    FOnTrace: TMCPTraceHandler;
     FCallTimeout: Cardinal;
     FProtocolVersion: string;
     FServerInfo: TImplementation;
@@ -462,6 +607,7 @@ type
     class procedure CheckCursor(const AMethod, ACursor: string; var ASeen: TArray<string>); static;
     function ToolHeadersTransport: IMCPToolHeadersTransport;
     procedure EnsureToolHeaders;
+    procedure SetOnTrace(const AValue: TMCPTraceHandler);
   public
     /// <summary>
     ///   A client over a streaming transport (Streamable HTTP): each call is
@@ -746,6 +892,17 @@ type
     ///   A failure of the call itself, reported once per call.
     /// </summary>
     property OnError: TJRPCErrorProc read FOnError write FOnError;
+
+    /// <summary>
+    ///   Every message sent and received as it travels, with the HTTP status and headers or the server's stderr: what a
+    ///   traffic log or a debugger shows. Assign it before Connect to see the handshake; nil stops it.
+    /// </summary>
+    /// <remarks>
+    ///   See TMCPTraceHandler for the threads it runs on. It replaces the handler of the transport the client was created
+    ///   with. A Listen hands it to the transport of its own as well, with the value it has at that moment, and that one
+    ///   keeps it until the subscription ends.
+    /// </remarks>
+    property OnTrace: TMCPTraceHandler read FOnTrace write SetOnTrace;
   end;
 
 implementation
@@ -825,6 +982,81 @@ type
     function Acknowledged: Boolean;
   end;
 
+{ TMCPTracer }
+
+constructor TMCPTracer.Create;
+begin
+  inherited Create;
+  FLock := TCriticalSection.Create;
+end;
+
+destructor TMCPTracer.Destroy;
+begin
+  FLock.Free;
+  inherited;
+end;
+
+class function TMCPTracer.NextExchange: Integer;
+begin
+  Result := TInterlocked.Increment(FLastExchange);
+end;
+
+function TMCPTracer.GetHandler: TMCPTraceHandler;
+begin
+  FLock.Enter;
+  try
+    Result := FHandler;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TMCPTracer.SetHandler(const AValue: TMCPTraceHandler);
+begin
+  FLock.Enter;
+  try
+    FHandler := AValue;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TMCPTracer.Active: Boolean;
+begin
+  FLock.Enter;
+  try
+    Result := Assigned(FHandler);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TMCPTracer.Emit(const AEvent: TMCPTraceEvent);
+var
+  LHandler: TMCPTraceHandler;
+begin
+  // Called outside the lock, on a reference of its own: the handler may be replaced meanwhile
+  LHandler := GetHandler();
+  if not Assigned(LHandler) then
+    Exit;
+
+  try
+    LHandler(AEvent);
+  except
+    // Watching the traffic must not change it
+  end;
+end;
+
+procedure TMCPTracer.Emit(AKind: TMCPTraceKind; const AText: string);
+var
+  LEvent: TMCPTraceEvent;
+begin
+  LEvent := Default(TMCPTraceEvent);
+  LEvent.Kind := AKind;
+  LEvent.Text := AText;
+  Emit(LEvent);
+end;
+
 { TMCPClient }
 
 procedure TMCPClient.InitState;
@@ -858,6 +1090,9 @@ begin
   // that needs it: the transport hands them over to be answered.
   if Supports(ATransport, IMCPLegacyTransport, LLegacy) then
     LLegacy.SetPeerRequestHandler(AnswerPeerRequest);
+
+  if not Supports(ATransport, IMCPTraceableTransport, FTraceable) then
+    FTraceable := nil;
 end;
 
 constructor TMCPClient.Create(const ATransport: IJRPCMessageTransport);
@@ -867,6 +1102,8 @@ begin
 
   if not Supports(ATransport, IMCPServerOutputTransport, FServerOutput) then
     FServerOutput := nil;
+  if not Supports(ATransport, IMCPTraceableTransport, FTraceable) then
+    FTraceable := nil;
 
   FConnection := TJRPCConnection.Create(ATransport);
   FConnection.OnNotification := ForwardNotification;
@@ -892,12 +1129,24 @@ begin
   LLegacy := nil;
 
   FConnection.Free;
+
+  // Last, so the end of the connection is traced too. Only a handler of ours: one the caller set on the transport stays.
+  if Assigned(FTraceable) and Assigned(FOnTrace) then
+    FTraceable.SetTraceHandler(nil);
+
   FInFlight.Free;
   FInFlightLock.Free;
   FJRPC.Free;
   FCapabilities.Free;
   FServerInfo.Free;
   inherited;
+end;
+
+procedure TMCPClient.SetOnTrace(const AValue: TMCPTraceHandler);
+begin
+  FOnTrace := AValue;
+  if Assigned(FTraceable) then
+    FTraceable.SetTraceHandler(AValue);
 end;
 
 procedure TMCPClient.ForwardNotification(const ANotification: TJRPCNotification);
@@ -2397,6 +2646,7 @@ end;
 function TMCPClient.Listen(const AFilter: TSubscriptionFilter; const AOnNotification: TMCPSubscriptionNotification): IMCPSubscription;
 var
   LTransport: IJRPCStreamingTransport;
+  LTraceable: IMCPTraceableTransport;
   LJRPC: TJRPCClient;
   LState: TMCPListenState;
   LStateRef: IMCPListenState;
@@ -2428,6 +2678,9 @@ begin
 
   if not Assigned(LTransport) then
     raise EJRPCClientError.Create(SMCPListenNoTransport);
+
+  if Assigned(FOnTrace) and Supports(LTransport, IMCPTraceableTransport, LTraceable) then
+    LTraceable.SetTraceHandler(FOnTrace);
 
   LSub := nil;
   LJRPC := nil;

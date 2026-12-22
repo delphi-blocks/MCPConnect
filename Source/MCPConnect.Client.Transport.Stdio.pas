@@ -22,7 +22,9 @@ uses
   Winapi.Windows,
 
   JRPC.Core,
-  JRPC.Connection;
+  JRPC.Connection,
+
+  MCPConnect.Client;
 
 resourcestring
   SMCPStdioPipeFailed = 'Could not create the stdio pipes: Windows error %d';
@@ -42,9 +44,10 @@ type
   /// <remarks>
   ///   Implements IJRPCMessageTransport, so it is driven by TJRPCConnection:
   ///   the connection's reader thread blocks in Receive, and every line is one
-  ///   JSON-RPC message. The child's stderr is drained on a thread of its own
-  ///   and discarded - a full pipe would block the child, and stdout is the
-  ///   protocol channel.
+  ///   JSON-RPC message. The child's stderr is drained on a thread of its own -
+  ///   a full pipe would block the child, and stdout is the protocol channel -
+  ///   and only its end is kept, for the error of a child that ends on its own
+  ///   (FailureOutput).
   ///
   ///   The child runs in a job object of its own, created suspended and
   ///   assigned before its first instruction, so everything it starts - the
@@ -61,7 +64,7 @@ type
   ///   The pipe handles are closed by the destructor, after the connection
   ///   has joined its reader.
   /// </remarks>
-  TMCPStdioTransport = class(TInterfacedObject, IJRPCMessageTransport)
+  TMCPStdioTransport = class(TInterfacedObject, IJRPCMessageTransport, IMCPServerOutputTransport)
   private
     FProcess: THandle;
     FJob: THandle;
@@ -71,6 +74,11 @@ type
     FBuffer: TBytes;
     FSendLock: TCriticalSection;
     FStderrThread: TThread;
+    FStderrTail: TBytes;
+    FStderrCut: Boolean;
+    FStderrLock: TCriticalSection;
+    FStderrDone: TEvent;
+    FEnded: Boolean;
     FClosed: Boolean;
     FCloseTimeout: Cardinal;
 
@@ -81,6 +89,7 @@ type
     function ReadChunk: Boolean;
     function ExtractLine(out AText: string): Boolean;
     procedure StartDrainStderr;
+    procedure KeepStderr(const ABuffer: array of Byte; ACount: Integer);
   public
     /// <summary>
     ///   Starts ACommandLine, with its standard streams redirected to the
@@ -176,6 +185,12 @@ type
     /// </summary>
     procedure Close;
 
+    /// <summary>
+    ///   The end of what the child wrote to stderr - the last 4 KB, from the start of a line - when
+    ///   it ended on its own. Empty while it is running and after Close.
+    /// </summary>
+    function FailureOutput: string;
+
     /// <summary>The child's process id, or 0 when it is not running.</summary>
     function ProcessId: Cardinal;
 
@@ -188,28 +203,38 @@ type
 
 implementation
 
+const
+  // Enough for an error and the first lines of its stack
+  STDERR_TAIL_SIZE = 4096;
+
+  // How long FailureOutput waits for the rest of stderr once stdout has ended: the two pipes are read
+  // by two threads, and something the child left running may hold stderr open
+  STDERR_DRAIN_TIMEOUT = 500;
+
 type
   /// <summary>
   ///   Drains the child's stderr so it never fills and blocks the child.
-  ///   The bytes are discarded: stdout is the protocol channel.
+  ///   The transport keeps the end of it.
   /// </summary>
   TMCPStdErrThread = class(TThread)
   private
     FHandle: THandle;
+    FTransport: TMCPStdioTransport;
   protected
     procedure Execute; override;
   public
-    constructor Create(AHandle: THandle);
+    constructor Create(ATransport: TMCPStdioTransport; AHandle: THandle);
   end;
 
 { TMCPStdErrThread }
 
-constructor TMCPStdErrThread.Create(AHandle: THandle);
+constructor TMCPStdErrThread.Create(ATransport: TMCPStdioTransport; AHandle: THandle);
 begin
   // Create(True) leaves it suspended; the owner calls Start after the
   // constructor returns. Starting it here would make AfterConstruction start
   // it a second time, which raises EThread.
   inherited Create(True);
+  FTransport := ATransport;
   FHandle := AHandle;
   FreeOnTerminate := False;
 end;
@@ -219,12 +244,17 @@ var
   LBuffer: array[0..4095] of Byte;
   LRead: Cardinal;
 begin
-  while not Terminated do
-  begin
-    if not ReadFile(FHandle, LBuffer, SizeOf(LBuffer), LRead, nil) then
-      Break;
-    if LRead = 0 then
-      Break;
+  try
+    while not Terminated do
+    begin
+      if not ReadFile(FHandle, LBuffer, SizeOf(LBuffer), LRead, nil) then
+        Break;
+      if LRead = 0 then
+        Break;
+      FTransport.KeepStderr(LBuffer, LRead);
+    end;
+  finally
+    FTransport.FStderrDone.SetEvent;
   end;
 end;
 
@@ -259,6 +289,8 @@ var
   LError: Cardinal;
 begin
   FSendLock := TCriticalSection.Create;
+  FStderrLock := TCriticalSection.Create;
+  FStderrDone := TEvent.Create(nil, True, False, '');
   FProcess := 0;
   FJob := 0;
   FStdin := 0;
@@ -596,6 +628,8 @@ begin
   if FJob <> 0 then
     CloseHandle(FJob);
 
+  FStderrDone.Free;
+  FStderrLock.Free;
   FSendLock.Free;
   inherited;
 end;
@@ -638,8 +672,85 @@ end;
 
 procedure TMCPStdioTransport.StartDrainStderr;
 begin
-  FStderrThread := TMCPStdErrThread.Create(FStderr);
+  FStderrThread := TMCPStdErrThread.Create(Self, FStderr);
   FStderrThread.Start;
+end;
+
+procedure TMCPStdioTransport.KeepStderr(const ABuffer: array of Byte; ACount: Integer);
+var
+  LOld, LExcess: Integer;
+begin
+  FStderrLock.Enter;
+  try
+    LOld := Length(FStderrTail);
+    SetLength(FStderrTail, LOld + ACount);
+    Move(ABuffer[0], FStderrTail[LOld], ACount);
+
+    LExcess := Length(FStderrTail) - STDERR_TAIL_SIZE;
+    if LExcess > 0 then
+    begin
+      Delete(FStderrTail, 0, LExcess);
+      FStderrCut := True;
+    end;
+  finally
+    FStderrLock.Leave;
+  end;
+end;
+
+function TMCPStdioTransport.FailureOutput: string;
+var
+  LTail: TBytes;
+  LCut: Boolean;
+  LStart: Integer;
+  LEncoding: TEncoding;
+begin
+  Result := '';
+  if FClosed or not FEnded then
+    Exit;
+
+  FStderrDone.WaitFor(STDERR_DRAIN_TIMEOUT);
+
+  FStderrLock.Enter;
+  try
+    LTail := Copy(FStderrTail);
+    LCut := FStderrCut;
+  finally
+    FStderrLock.Leave;
+  end;
+
+  if LCut then
+  begin
+    // From a whole line, or at least from a whole UTF-8 character when there is only one line
+    LStart := 0;
+    while (LStart < Length(LTail)) and (LTail[LStart] <> 10) do
+      Inc(LStart);
+    if LStart >= Length(LTail) - 1 then
+    begin
+      LStart := 0;
+      while (LStart < Length(LTail)) and (LTail[LStart] and $C0 = $80) do
+        Inc(LStart);
+    end;
+    Delete(LTail, 0, LStart);
+  end;
+
+  if Length(LTail) = 0 then
+    Exit;
+
+  try
+    Result := TEncoding.UTF8.GetString(LTail);
+  except
+    on EEncodingError do
+    begin
+      // Not UTF-8: cmd and most console programs write in the OEM code page
+      LEncoding := TEncoding.GetEncoding(GetOEMCP);
+      try
+        Result := LEncoding.GetString(LTail);
+      finally
+        LEncoding.Free;
+      end;
+    end;
+  end;
+  Result := Result.Trim;
 end;
 
 function TMCPStdioTransport.ExtractLine(out AText: string): Boolean;
@@ -711,14 +822,17 @@ begin
     if ExtractLine(AText) then
       Exit(True);
     if not ReadChunk then
+    begin
+      FEnded := True;
       Exit(False);
+    end;
   end;
 end;
 
 procedure TMCPStdioTransport.Send(const AText: string);
 var
   LBytes: TBytes;
-  LWritten: Cardinal;
+  LWritten, LError: Cardinal;
 begin
   if FClosed or (FStdin = 0) then
     raise EJRPCClientError.Create(SMCPStdioClosed);
@@ -729,7 +843,12 @@ begin
   try
     if not WriteFile(FStdin, LBytes[0], Length(LBytes), LWritten, nil) or
       (LWritten <> Cardinal(Length(LBytes))) then
-      raise EJRPCClientError.CreateFmt(SMCPStdioWriteFailed, [GetLastError]);
+    begin
+      LError := GetLastError;
+      // The child is gone, whether or not the reader has seen it yet
+      FEnded := True;
+      raise EJRPCClientError.CreateFmt(SMCPStdioWriteFailed, [LError]);
+    end;
   finally
     FSendLock.Leave;
   end;

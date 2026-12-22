@@ -27,6 +27,10 @@ uses
 
   DUnitX.TestFramework,
 
+  JRPC.Core,
+  JRPC.Connection,
+
+  MCPConnect.Client,
   MCPConnect.Client.Transport.Stdio;
 
 /// <summary>
@@ -76,6 +80,31 @@ type
     procedure TestNameWithoutExtensionFindsBatchFile;
     [Test]
     procedure TestExecutableIsNotWrapped;
+  end;
+
+  /// <summary>
+  ///   What the error says when the server ends on its own: the end of its stderr.
+  /// </summary>
+  [TestFixture]
+  TMCPStdioFailureTest = class
+  private
+    function ConnectError(const ACommand: string; AProtocol: TMCPClientProtocol): string;
+  public
+    [Test]
+    [TestCase('auto', 'Auto')]
+    [TestCase('modern', 'Modern')]
+    [TestCase('legacy', 'Legacy')]
+    procedure TestErrorCarriesStderr(AProtocol: TMCPClientProtocol);
+    [Test]
+    procedure TestLaterCallCarriesStderr;
+    [Test]
+    procedure TestSilentServerAddsNothing;
+    [Test]
+    procedure TestOnlyTheEndIsKept;
+    [Test]
+    procedure TestOemOutputIsDecoded;
+    [Test]
+    procedure TestNothingAfterClose;
   end;
 
 implementation
@@ -346,7 +375,98 @@ begin
     TMCPStdioTransport.BuildCommandLine(ParamStr(0), ['a b']));
 end;
 
+{ TMCPStdioFailureTest }
+
+function TMCPStdioFailureTest.ConnectError(const ACommand: string; AProtocol: TMCPClientProtocol): string;
+var
+  LTransport: IJRPCMessageTransport;
+  LClient: TMCPClient;
+begin
+  Result := '';
+  LTransport := TMCPStdioTransport.Create('cmd.exe /d /s /c "' + ACommand + '"');
+  LClient := TMCPClient.Create(LTransport);
+  try
+    LClient.Protocol := AProtocol;
+    try
+      LClient.Connect;
+    except
+      on E: EJRPCClientError do
+        Result := E.Message;
+    end;
+  finally
+    LClient.Free;
+  end;
+  Assert.AreNotEqual('', Result, 'Connect did not fail');
+end;
+
+procedure TMCPStdioFailureTest.TestErrorCarriesStderr(AProtocol: TMCPClientProtocol);
+var
+  LMessage: string;
+begin
+  // It takes the request before it ends, so the failure is the closed connection, not the write
+  LMessage := ConnectError('set /p X= & echo EPERM: cannot open the cache 1>&2', AProtocol);
+  Assert.StartsWith(SJRPCConnectionClosedByPeer, LMessage);
+  Assert.EndsWith('EPERM: cannot open the cache', LMessage);
+end;
+
+procedure TMCPStdioFailureTest.TestLaterCallCarriesStderr;
+var
+  LTransport: IJRPCMessageTransport;
+  LClient: TMCPClient;
+  LRound: Integer;
+begin
+  LTransport := TMCPStdioTransport.Create('cmd.exe /d /s /c "set /p X= & echo gone 1>&2"');
+  LClient := TMCPClient.Create(LTransport);
+  try
+    for LRound := 1 to 2 do
+      try
+        LClient.ListTools.Free;
+        Assert.Fail('ListTools did not fail');
+      except
+        on E: EJRPCClientError do
+          Assert.EndsWith('gone', E.Message);
+      end;
+  finally
+    LClient.Free;
+  end;
+end;
+
+procedure TMCPStdioFailureTest.TestSilentServerAddsNothing;
+begin
+  Assert.AreEqual(SJRPCConnectionClosedByPeer, ConnectError('set /p X=', TMCPClientProtocol.Auto));
+end;
+
+procedure TMCPStdioFailureTest.TestOnlyTheEndIsKept;
+var
+  LMessage: string;
+begin
+  LMessage := ConnectError('set /p X= & (for /l %i in (1,1,1000) do @echo line %i.) 1>&2', TMCPClientProtocol.Auto);
+  Assert.EndsWith('line 1000.', LMessage);
+  Assert.IsFalse(LMessage.Contains('line 1.'), 'the start was kept');
+  Assert.IsTrue(Length(LMessage) < 4300, 'too long: ' + Length(LMessage).ToString);
+  // Cut at a line, not in the middle of one
+  Assert.StartsWith('line ', LMessage.Substring(LMessage.IndexOf(#10) + 1));
+end;
+
+procedure TMCPStdioFailureTest.TestOemOutputIsDecoded;
+begin
+  Assert.EndsWith('caf' + #$00E9, ConnectError('set /p X= & >&2 echo caf' + #$00E9, TMCPClientProtocol.Auto));
+end;
+
+procedure TMCPStdioFailureTest.TestNothingAfterClose;
+var
+  LTransport: TMCPStdioTransport;
+  LIntf: IInterface;
+begin
+  LTransport := TMCPStdioTransport.Create('cmd.exe /d /s /c "echo bye 1>&2 & set /p X="');
+  LIntf := LTransport;
+  Assert.AreEqual('', LTransport.FailureOutput, 'still running');
+  LTransport.Close;
+  Assert.AreEqual('', LTransport.FailureOutput, 'closed from this side');
+end;
+
 initialization
   TDUnitX.RegisterTestFixture(TMCPStdioLaunchTest);
+  TDUnitX.RegisterTestFixture(TMCPStdioFailureTest);
 
 end.

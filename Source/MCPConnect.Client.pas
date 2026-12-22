@@ -118,6 +118,7 @@ resourcestring
   SMCPClientPeerMethodUnknown = 'The client does not answer [%s]';
   SMCPClientPeerNoHandler = 'The client has no handler for [%s]';
   SMCPClientCancelled = 'The call was cancelled by the client';
+  SMCPClientServerOutput = '%s. The server wrote to stderr:' + sLineBreak + '%s';
 
 type
   /// <summary>
@@ -208,6 +209,21 @@ type
     ///   Who answers the requests a legacy server sends on an answer stream; nil to stop.
     /// </summary>
     procedure SetPeerRequestHandler(const AHandler: TMCPPeerRequestHandler);
+  end;
+
+  /// <summary>
+  ///   A transport that can tell what the server wrote about its own failure: stderr, over stdio.
+  /// </summary>
+  /// <remarks>
+  ///   Optional: TMCPClient adds the text to the error of a call that failed with the server gone.
+  /// </remarks>
+  IMCPServerOutputTransport = interface
+  ['{B1E7A3D2-6C48-4F0B-9A57-2D8E41C6F395}']
+    /// <summary>
+    ///   The last the server wrote to stderr, when it ended on its own. Empty while it is running,
+    ///   when it wrote nothing, and once the transport has been closed from this side.
+    /// </summary>
+    function FailureOutput: string;
   end;
 
   /// <summary>
@@ -370,6 +386,7 @@ type
   private
     FJRPC: TJRPCClient;
     FConnection: TJRPCConnection;
+    FServerOutput: IMCPServerOutputTransport;
     FCallTimeout: Cardinal;
     FProtocolVersion: string;
     FServerInfo: TImplementation;
@@ -409,6 +426,7 @@ type
     procedure ConnectLegacy;
     procedure ConnectAuto;
     function ShouldFallBack(E: Exception): Boolean;
+    procedure AddServerOutput(E: Exception);
     procedure ResetProtocol;
     procedure ReadLegacyInitialize(AValue: TJSONObject);
     function CallRaw(const AMethod: string; AParams: TJSONObject): TJSONValue;
@@ -847,6 +865,9 @@ begin
   inherited Create;
   InitState;
 
+  if not Supports(ATransport, IMCPServerOutputTransport, FServerOutput) then
+    FServerOutput := nil;
+
   FConnection := TJRPCConnection.Create(ATransport);
   FConnection.OnNotification := ForwardNotification;
   FConnection.OnError := ForwardError;
@@ -1120,8 +1141,22 @@ begin
     end;
 
   // Over stdio: no answer within ProbeTimeout. A pre-2026 server may drop a request that comes
-  // before initialize; a server that died fails the handshake just as fast, with its own error.
-  Result := Assigned(FConnection) and (E is EJRPCClientError);
+  // before initialize. One that ended has nobody left to shake hands with: its error is the one to
+  // see, not the "connection is closed" initialize would get.
+  Result := Assigned(FConnection) and not FConnection.Closed and (E is EJRPCClientError);
+end;
+
+procedure TMCPClient.AddServerOutput(E: Exception);
+var
+  LOutput: string;
+begin
+  // An error the server answered with speaks for itself
+  if not Assigned(FServerOutput) or not (E is EJRPCClientError) then
+    Exit;
+
+  LOutput := FServerOutput.FailureOutput;
+  if LOutput <> '' then
+    E.Message := Format(SMCPClientServerOutput, [E.Message, LOutput]);
 end;
 
 procedure TMCPClient.ResetProtocol;
@@ -1563,7 +1598,15 @@ begin
   // TJRPCConnection.Call, with one step it cannot take: on a timeout the
   // server is told. Giving up locally only stops this side waiting - the
   // server would run the request to the end, for an answer that is dropped.
-  LCall := FConnection.CallAsync(ARequest);
+  try
+    LCall := FConnection.CallAsync(ARequest);
+  except
+    on E: Exception do
+    begin
+      AddServerOutput(E);
+      raise;
+    end;
+  end;
 
   LTicket := TrackCall(ARequest.Id, LCall, LGeneration);
   try
@@ -1589,6 +1632,7 @@ begin
       LError.Free;
       raise EMCPClientCancelledError.Create(SMCPClientCancelled);
     end;
+    AddServerOutput(LError);
     raise LError;
   end;
 

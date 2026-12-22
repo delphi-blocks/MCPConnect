@@ -144,7 +144,7 @@ end;
 Details worth knowing:
 
 - The child runs in a **job object** of its own, so whatever it starts (the real server behind `cmd /c` or `npx`) goes with it. Closing the transport closes the child's stdin, waits `CloseTimeout` ms (default 5000) for it to exit, then terminates the whole tree. The job is kill-on-close, so the tree dies even if your process crashes.
-- The child's **stderr is drained and discarded** — stdout is the protocol channel, and a full stderr pipe would block the child.
+- The child's **stderr is drained** — stdout is the protocol channel, and a full stderr pipe would block the child. Its last 4 KB are kept: when the server ends on its own, `TMCPClient` adds them to the error of the call that failed (`TMCPStdioTransport.FailureOutput`), so a server that could not start says why.
 - `ProcessId` returns the child's PID.
 - The client owns a `TJRPCConnection` whose reader thread multiplexes replies, notifications and peer requests.
 
@@ -170,7 +170,7 @@ Most MCP servers in the wild still speak a 2025 revision: they expect an `initia
 | `Modern` | `server/discover` only |
 | `Legacy` | the handshake only |
 
-`Auto` falls back to the handshake when `server/discover` is answered with a JSON-RPC error other than `-32022`, with HTTP `400`, `404` or `405` and no JSON-RPC body (`EMCPHTTPStatusError`), or — over stdio — not at all within `ProbeTimeout` ms (default 10000), since some older servers ignore a request that comes before `initialize`. A `401`, `403`, a `5xx` or a connection failure is raised as is. When the server does not know `initialize` either, the `server/discover` error is the one raised.
+`Auto` falls back to the handshake when `server/discover` is answered with a JSON-RPC error other than `-32022`, with HTTP `400`, `404` or `405` and no JSON-RPC body (`EMCPHTTPStatusError`), or — over stdio — not at all within `ProbeTimeout` ms (default 10000), since some older servers ignore a request that comes before `initialize`. A `401`, `403`, a `5xx` or a connection failure, a stdio server that ended included, is raised as is. When the server does not know `initialize` either, the `server/discover` error is the one raised.
 
 The handshake sends `initialize` asking for `2025-11-25`, accepts `2025-11-25`, `2025-06-18` or `2025-03-26` in the answer (`MCP_LEGACY_CLIENT_VERSIONS`; anything else raises), fills `ProtocolVersion`, `ServerInfo`, `Capabilities` and `Instructions` from the result, then sends `notifications/initialized`. `IsLegacy` is then `True`, and:
 

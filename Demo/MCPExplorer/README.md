@@ -186,7 +186,7 @@ up, a transport failure.
 | `MCPExplorer.CallEvents.pas` | the progress and the log messages of a call as text, with no VCL |
 | `MCPExplorer.Content.pas` | turns contents, prompt messages and errors into text, with no VCL |
 | `MCPExplorer.ToolCall.pas` | the arguments and the result of a tool call as text, with no VCL |
-| `MCPExplorer.ResultCheck.pas` | the `structuredContent` against the `outputSchema`, with the validator of Neon and no VCL |
+| `MCPExplorer.ResultCheck.pas` | what `TMCPResultCheck` found in a result, as text, with no VCL |
 | `MCPExplorer.Checks.pas` | the checks, with no VCL: one method per kind of item |
 | `MCPExplorer.Traffic.pas` | the traffic log, with no VCL: pairs answers to requests, filters, saves |
 

@@ -344,6 +344,7 @@ uses
 
   Neon.Core.Nullables,
 
+  MCPConnect.Client.ResultCheck,
   MCPConnect.Client.UriTemplate,
   MCPConnect.MCP.Types.Base,
 
@@ -1368,7 +1369,7 @@ begin
     procedure(AError: Exception)
     var
       LOutcome, LText: string;
-      LCheck: TResultCheck;
+      LCheck: TMCPResultCheck;
     begin
       try
         LOutcome := 'success';
@@ -1379,13 +1380,13 @@ begin
             LOutcome := 'the tool reported a failure (isError)';
           LText := TToolCall.Describe(LResult);
 
-          LCheck := TResultCheck.Run(LTool, LResult);
-          if LCheck.State = TResultCheckState.Differs then
+          LCheck := TMCPResultCheck.Run(LTool, LResult);
+          if LCheck.State = TMCPResultCheckState.Differs then
             LOutcome := 'success, but the result is not what the outputSchema says';
           // First: the result may be long
-          if LCheck.State <> TResultCheckState.None then
-            LText := '--- outputSchema check ---' + sLineBreak + AdjustLineBreaks(LCheck.Text, tlbsCRLF) + sLineBreak +
-              sLineBreak + LText;
+          if LCheck.State <> TMCPResultCheckState.None then
+            LText := '--- outputSchema check ---' + sLineBreak +
+              AdjustLineBreaks(TResultCheckText.Describe(LCheck), tlbsCRLF) + sLineBreak + sLineBreak + LText;
         end;
         ShowOutcome(memToolResult, LName, LOutcome, LText, LWatch.ElapsedMilliseconds, AError);
         ShowCallLog;

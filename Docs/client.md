@@ -2,13 +2,15 @@
 
 MCPConnect is mostly about *serving* MCP, but it also ships a client: a Delphi application can connect to any MCP server that speaks the 2026-07-28 revision — or, through the legacy mode, one of the 2025 revisions — over Streamable HTTP or stdio, list and call its tools, read its resources, get its prompts, answer the questions a server asks back (MRTR), and listen for change notifications.
 
-Everything lives in three units under `Source/`:
+Everything lives in five units under `Source/`:
 
 | Unit | What it holds |
 |---|---|
 | `MCPConnect.Client` | `TMCPClient`, the handler types, `IMCPSubscription`, `EMCPClientInputRequiredError`, `EMCPHTTPStatusError`, `TMCPClientErrors`, `IMCPLegacyTransport` |
 | `MCPConnect.Client.Transport.HTTP` | `TMCPHTTPTransport`: Streamable HTTP (POST + SSE), bearer token, custom headers, `Mcp-Param-*` headers |
 | `MCPConnect.Client.Transport.Stdio` | `TMCPStdioTransport`: launches a server process and speaks to it over stdin/stdout (Windows) |
+| `MCPConnect.Client.UriTemplate` | `TMCPUriTemplate`: from a resource template to a URI |
+| `MCPConnect.Client.ResultCheck` | `TMCPResultCheck`: a tool result against the `outputSchema` |
 
 The JSON-RPC half — the envelope, the streaming dispatch, the multiplexed connection — comes from `JRPC.Client` and `JRPC.Connection` in `Libs/JRPC/Source`.
 
@@ -26,6 +28,7 @@ This feature is under development on the `feature/mcp-2026-07-28` branch. Names 
 | Pre-2026 servers | `initialize`, `notifications/initialized` | `Protocol`, `IsLegacy`, `ProbeTimeout` |
 | List tools (all pages) | `tools/list` | `ListTools` |
 | Call a tool, typed result | `tools/call` | `CallTool` |
+| Check a result against the `outputSchema` | — | `TMCPResultCheck` |
 | List resources / templates (all pages) | `resources/list`, `resources/templates/list` | `ListResources`, `ListResourceTemplates` |
 | Read a resource, typed contents | `resources/read` | `ReadResource` |
 | Expand a resource template | — | `TMCPUriTemplate` |
@@ -287,6 +290,30 @@ end;
 ```
 
 During an MRTR round trip the client writes the answers and `requestState` into these params; it puts them back as you left them when the call ends, however it ends, so the same object can be reused.
+
+### Checking the result against the `outputSchema`
+
+The specification says a client should validate `structuredContent` against the tool's `outputSchema`. The client does not do it by itself: `TMCPResultCheck` (`MCPConnect.Client.ResultCheck`) does, when you ask.
+
+```pascal
+LCheck := TMCPResultCheck.Run(LTool, LResult);     // or the outputSchema in place of the tool
+case LCheck.State of
+  TMCPResultCheckState.Differs:
+    for LError in LCheck.Errors do
+      Writeln(LError.Path, ': ', LError.Message, ' [', LError.Keyword, ']');   // /quantity: ... [type]
+  TMCPResultCheckState.NotChecked:
+    Writeln('Not checked: ', LCheck.Reason);
+end;
+```
+
+| State | Meaning |
+|---|---|
+| `None` | nothing to compare: the tool has no `outputSchema` (or an empty one), or the result has `isError` |
+| `Matches` | the `structuredContent` is what the schema says |
+| `Differs` | it is not, or it is missing: `Errors` has every problem |
+| `NotChecked` | the schema cannot be used, and `Reason` says why; the result may well be right |
+
+The validator is Neon's `TJSONSchemaValidator` (JSON Schema 2020-12). It ignores `format`, does not support `unevaluatedProperties`, `unevaluatedItems` and `$dynamicRef`, and never fetches a `$ref` to another document.
 
 ### Header mirroring (`x-mcp-header`)
 

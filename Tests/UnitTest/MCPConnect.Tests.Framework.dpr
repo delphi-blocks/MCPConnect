@@ -57,6 +57,7 @@ uses
   MCPConnect.MCP.Types.Errors in '..\..\Source\MCPConnect.MCP.Types.Errors.pas',
   MCPConnect.Client in '..\..\Source\MCPConnect.Client.pas',
   MCPConnect.Client.Transport.HTTP in '..\..\Source\MCPConnect.Client.Transport.HTTP.pas',
+  MCPConnect.Client.ResultCheck in '..\..\Source\MCPConnect.Client.ResultCheck.pas',
   MCPConnect.Client.UriTemplate in '..\..\Source\MCPConnect.Client.UriTemplate.pas',
   MCPConnect.Client.Transport.Stdio in '..\..\Source\MCPConnect.Client.Transport.Stdio.pas',
   MCPConnect.Transport.Stdio in '..\..\Source\MCPConnect.Transport.Stdio.pas',
@@ -137,6 +138,7 @@ uses
   MCPConnect.Tests.Client.Cancel in 'MCPConnect.Tests.Client.Cancel.pas',
   MCPConnect.Tests.Client.Listener in 'MCPConnect.Tests.Client.Listener.pas',
   MCPConnect.Tests.Client.Trace in 'MCPConnect.Tests.Client.Trace.pas',
+  MCPConnect.Tests.Client.ResultCheck in 'MCPConnect.Tests.Client.ResultCheck.pas',
   MCPConnect.Tests.Client.UriTemplate in 'MCPConnect.Tests.Client.UriTemplate.pas';
 
 var

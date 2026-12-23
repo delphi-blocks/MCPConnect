@@ -161,6 +161,7 @@
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Types.Errors.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.Transport.HTTP.pas"/>
+        <DCCReference Include="..\..\Source\MCPConnect.Client.ResultCheck.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.UriTemplate.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.Transport.Stdio.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Transport.Stdio.pas"/>
@@ -240,6 +241,7 @@
         <DCCReference Include="MCPConnect.Tests.Client.Cancel.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.Listener.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.Trace.pas"/>
+        <DCCReference Include="MCPConnect.Tests.Client.ResultCheck.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.UriTemplate.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>

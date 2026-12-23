@@ -20,7 +20,7 @@ object frmSplash: TfrmSplash
     Left = 0
     Top = 0
     Width = 292
-    Height = 246
+    Height = 158
     Align = alClient
     ImageCollection = dmImages.icLogos
     ImageWidth = 0
@@ -35,7 +35,7 @@ object frmSplash: TfrmSplash
   end
   object lblTitle: TLabel
     Left = 0
-    Top = 246
+    Top = 158
     Width = 292
     Height = 40
     Align = alBottom
@@ -55,7 +55,7 @@ object frmSplash: TfrmSplash
   end
   object lblSubtitle: TLabel
     Left = 0
-    Top = 286
+    Top = 198
     Width = 292
     Height = 20
     Align = alBottom
@@ -75,7 +75,7 @@ object frmSplash: TfrmSplash
   end
   object lblBuiltWith: TLabel
     Left = 0
-    Top = 306
+    Top = 218
     Width = 292
     Height = 22
     Align = alBottom
@@ -95,9 +95,9 @@ object frmSplash: TfrmSplash
   end
   object imgMCPConnect: TVirtualImage
     Left = 0
-    Top = 328
+    Top = 240
     Width = 292
-    Height = 108
+    Height = 196
     Align = alBottom
     ImageCollection = dmImages.icLogos
     ImageWidth = 0

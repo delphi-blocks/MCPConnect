@@ -172,6 +172,8 @@ up, a transport failure.
 |---|---|
 | `MCPExplorer.Connection.pas` | the MCP half, with no VCL: `TMCPClient`, the two transports, the four lists, cancellation |
 | `MCPExplorer.Form.Main.pas/.dfm` | the UI. Every control is on the form at design time, none is created in code |
+| `MCPExplorer.Form.Splash.pas/.dfm` | the splash screen: it closes by itself, or at a click |
+| `MCPExplorer.Images.pas/.dfm` | the logos, in a `TImageCollection` that both forms use |
 | `MCPExplorer.Frame.ToolForm.pas/.dfm` | the form for the arguments of a tool: it adds a `TfraField` for each parameter |
 | `MCPExplorer.Frame.Field.pas/.dfm` | one parameter, designed with its editors: open it to change how every field looks |
 | `MCPExplorer.ToolFields.pas` | how each parameter is edited and converted, with no VCL |

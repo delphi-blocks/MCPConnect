@@ -2,11 +2,11 @@ object frmMain: TfrmMain
   Left = 0
   Top = 0
   Caption = 'MCP Explorer'
-  ClientHeight = 756
+  ClientHeight = 885
   ClientWidth = 1040
   Color = clBtnFace
   Constraints.MinHeight = 596
-  Constraints.MinWidth = 860
+  Constraints.MinWidth = 1028
   Font.Charset = DEFAULT_CHARSET
   Font.Color = clWindowText
   Font.Height = -12
@@ -17,337 +17,37 @@ object frmMain: TfrmMain
   OnCreate = FormCreate
   OnDestroy = FormDestroy
   TextHeight = 15
-  object pnlConnection: TPanel
-    Left = 0
-    Top = 0
-    Width = 1040
-    Height = 236
-    Align = alTop
-    BevelOuter = bvNone
-    TabOrder = 0
-    object pnlProfile: TPanel
-      Left = 0
-      Top = 0
-      Width = 1040
-      Height = 36
-      Align = alTop
-      BevelOuter = bvNone
-      TabOrder = 0
-      DesignSize = (
-        1040
-        36)
-      object lblProfile: TLabel
-        Left = 24
-        Top = 13
-        Width = 34
-        Height = 15
-        Caption = 'P&rofile'
-        FocusControl = cbbProfile
-      end
-      object cbbProfile: TComboBox
-        Left = 108
-        Top = 10
-        Width = 300
-        Height = 23
-        Style = csDropDownList
-        TabOrder = 0
-        OnSelect = cbbProfileSelect
-      end
-      object btnProfileSave: TButton
-        Left = 414
-        Top = 9
-        Width = 81
-        Height = 25
-        Action = actProfileSave
-        TabOrder = 1
-      end
-      object btnProfileDelete: TButton
-        Left = 501
-        Top = 9
-        Width = 81
-        Height = 25
-        Action = actProfileDelete
-        TabOrder = 2
-      end
-      object btnProfileImport: TButton
-        Left = 588
-        Top = 9
-        Width = 81
-        Height = 25
-        Action = actProfileImport
-        TabOrder = 3
-      end
-      object btnExport: TButton
-        Left = 846
-        Top = 9
-        Width = 178
-        Height = 25
-        Action = actExport
-        Anchors = [akTop, akRight]
-        TabOrder = 4
-      end
-    end
-    object pcTransport: TPageControl
-      AlignWithMargins = True
-      Left = 8
-      Top = 44
-      Width = 822
-      Height = 192
-      Margins.Left = 8
-      Margins.Top = 8
-      Margins.Right = 0
-      Margins.Bottom = 0
-      ActivePage = tsHTTP
-      Align = alClient
-      TabOrder = 1
-      object tsHTTP: TTabSheet
-        Caption = 'HTTP'
-        DesignSize = (
-          814
-          162)
-        object lblURL: TLabel
-          Left = 12
-          Top = 15
-          Width = 21
-          Height = 15
-          Caption = '&URL'
-          FocusControl = edtURL
-        end
-        object lblToken: TLabel
-          Left = 12
-          Top = 45
-          Width = 71
-          Height = 15
-          Caption = '&Bearer token'
-          FocusControl = edtToken
-        end
-        object lblHeaders: TLabel
-          Left = 12
-          Top = 75
-          Width = 66
-          Height = 30
-          Caption = '&Headers'#13#10'Name=Value'
-          FocusControl = memHeaders
-        end
-        object edtURL: TEdit
-          Left = 96
-          Top = 12
-          Width = 706
-          Height = 23
-          Anchors = [akLeft, akTop, akRight]
-          TabOrder = 0
-          Text = 'http://localhost:8080/mcp'
-        end
-        object edtToken: TEdit
-          Left = 96
-          Top = 42
-          Width = 706
-          Height = 23
-          Anchors = [akLeft, akTop, akRight]
-          PasswordChar = '*'
-          TabOrder = 1
-        end
-        object memHeaders: TMemo
-          Left = 96
-          Top = 72
-          Width = 706
-          Height = 78
-          Anchors = [akLeft, akTop, akRight, akBottom]
-          ScrollBars = ssVertical
-          TabOrder = 2
-          WordWrap = False
-        end
-      end
-      object tsStdio: TTabSheet
-        Caption = 'stdio'
-        ImageIndex = 1
-        DesignSize = (
-          814
-          162)
-        object lblCommand: TLabel
-          Left = 12
-          Top = 15
-          Width = 57
-          Height = 15
-          Caption = 'C&ommand'
-          FocusControl = edtCommand
-        end
-        object lblWorkingDir: TLabel
-          Left = 12
-          Top = 45
-          Width = 72
-          Height = 15
-          Caption = '&Working dir'
-          FocusControl = edtWorkingDir
-        end
-        object lblArguments: TLabel
-          Left = 12
-          Top = 75
-          Width = 63
-          Height = 30
-          Caption = '&Arguments'#13#10'one per line'
-          FocusControl = memArguments
-        end
-        object lblEnvironment: TLabel
-          Left = 412
-          Top = 75
-          Width = 68
-          Height = 30
-          Caption = '&Environment'#13#10'NAME=value'
-          FocusControl = memEnvironment
-        end
-        object edtCommand: TEdit
-          Left = 96
-          Top = 12
-          Width = 619
-          Height = 23
-          Anchors = [akLeft, akTop, akRight]
-          TabOrder = 0
-          Text = 'MCPServerStdio.exe'
-        end
-        object btnBrowse: TButton
-          Left = 721
-          Top = 11
-          Width = 81
-          Height = 25
-          Anchors = [akTop, akRight]
-          Caption = 'Browse...'
-          TabOrder = 1
-          OnClick = btnBrowseClick
-        end
-        object edtWorkingDir: TEdit
-          Left = 96
-          Top = 42
-          Width = 706
-          Height = 23
-          Anchors = [akLeft, akTop, akRight]
-          TabOrder = 2
-        end
-        object memArguments: TMemo
-          Left = 96
-          Top = 72
-          Width = 300
-          Height = 78
-          Anchors = [akLeft, akTop, akBottom]
-          ScrollBars = ssVertical
-          TabOrder = 3
-          WordWrap = False
-        end
-        object memEnvironment: TMemo
-          Left = 496
-          Top = 72
-          Width = 306
-          Height = 78
-          Anchors = [akLeft, akTop, akRight, akBottom]
-          ScrollBars = ssVertical
-          TabOrder = 4
-          WordWrap = False
-        end
-      end
-    end
-    object pnlActions: TPanel
-      Left = 830
-      Top = 36
-      Width = 210
-      Height = 200
-      Align = alRight
-      BevelOuter = bvNone
-      TabOrder = 2
-      object lblProtocol: TLabel
-        Left = 16
-        Top = 12
-        Width = 45
-        Height = 15
-        Caption = '&Protocol'
-        FocusControl = cbbProtocol
-      end
-      object lblTimeout: TLabel
-        Left = 16
-        Top = 60
-        Width = 99
-        Height = 15
-        Caption = '&Timeout (seconds)'
-        FocusControl = edtTimeout
-      end
-      object cbbProtocol: TComboBox
-        Left = 16
-        Top = 30
-        Width = 178
-        Height = 23
-        Style = csDropDownList
-        ItemIndex = 0
-        TabOrder = 0
-        Text = 'Auto'
-        Items.Strings = (
-          'Auto'
-          '2026-07-28 only'
-          'Legacy (initialize)')
-      end
-      object edtTimeout: TEdit
-        Left = 16
-        Top = 78
-        Width = 178
-        Height = 23
-        MaxLength = 4
-        NumbersOnly = True
-        TabOrder = 1
-        Text = '30'
-      end
-      object btnConnect: TButton
-        Left = 16
-        Top = 116
-        Width = 86
-        Height = 28
-        Action = actConnect
-        Default = True
-        TabOrder = 2
-      end
-      object btnDisconnect: TButton
-        Left = 108
-        Top = 116
-        Width = 86
-        Height = 28
-        Action = actDisconnect
-        TabOrder = 3
-      end
-      object btnRefresh: TButton
-        Left = 16
-        Top = 150
-        Width = 86
-        Height = 28
-        Action = actRefresh
-        TabOrder = 4
-      end
-      object btnCancel: TButton
-        Left = 108
-        Top = 150
-        Width = 86
-        Height = 28
-        Action = actCancel
-        TabOrder = 5
-      end
-    end
-  end
   object pcMain: TPageControl
     AlignWithMargins = True
     Left = 8
-    Top = 244
+    Top = 233
     Width = 1024
-    Height = 485
+    Height = 625
     Margins.Left = 8
     Margins.Top = 8
     Margins.Right = 8
     Margins.Bottom = 8
     ActivePage = tsServer
     Align = alClient
-    TabOrder = 1
+    TabOrder = 0
+    ExplicitLeft = 0
+    ExplicitTop = 387
+    ExplicitHeight = 485
     object tsServer: TTabSheet
       Caption = 'Server'
+      object splServer: TSplitter
+        Left = 500
+        Top = 0
+        Width = 5
+        Height = 595
+        ResizeStyle = rsUpdate
+        ExplicitHeight = 455
+      end
       object lvServer: TListView
         Left = 0
         Top = 0
         Width = 500
-        Height = 455
+        Height = 595
         Align = alLeft
         Columns = <
           item
@@ -363,22 +63,17 @@ object frmMain: TfrmMain
         RowSelect = True
         TabOrder = 0
         ViewStyle = vsReport
-      end
-      object splServer: TSplitter
-        Left = 500
-        Top = 0
-        Width = 5
-        Height = 455
-        ResizeStyle = rsUpdate
+        ExplicitLeft = 5
       end
       object pnlInstructions: TPanel
         Left = 505
         Top = 0
         Width = 511
-        Height = 455
+        Height = 595
         Align = alClient
         BevelOuter = bvNone
         TabOrder = 1
+        ExplicitHeight = 455
         object lblInstructions: TLabel
           AlignWithMargins = True
           Left = 3
@@ -387,30 +82,41 @@ object frmMain: TfrmMain
           Height = 15
           Align = alTop
           Caption = 'Instructions'
+          ExplicitWidth = 62
         end
         object memInstructions: TMemo
           Left = 0
           Top = 21
           Width = 511
-          Height = 434
+          Height = 574
           Align = alClient
           ReadOnly = True
           ScrollBars = ssVertical
           TabOrder = 0
+          ExplicitHeight = 434
         end
       end
     end
     object tsTools: TTabSheet
       Caption = 'Tools'
       ImageIndex = 1
+      object splTools: TSplitter
+        Left = 440
+        Top = 0
+        Width = 5
+        Height = 595
+        ResizeStyle = rsUpdate
+        ExplicitHeight = 455
+      end
       object pnlTools: TPanel
         Left = 0
         Top = 0
         Width = 440
-        Height = 455
+        Height = 595
         Align = alLeft
         BevelOuter = bvNone
         TabOrder = 0
+        ExplicitHeight = 455
         object edtToolFilter: TEdit
           AlignWithMargins = True
           Left = 3
@@ -426,7 +132,7 @@ object frmMain: TfrmMain
           Left = 0
           Top = 29
           Width = 440
-          Height = 426
+          Height = 566
           Align = alClient
           Columns = <
             item
@@ -443,23 +149,27 @@ object frmMain: TfrmMain
           TabOrder = 1
           ViewStyle = vsReport
           OnSelectItem = lvToolsSelectItem
+          ExplicitHeight = 426
         end
-      end
-      object splTools: TSplitter
-        Left = 440
-        Top = 0
-        Width = 5
-        Height = 455
-        ResizeStyle = rsUpdate
       end
       object pnlTool: TPanel
         Left = 445
         Top = 0
         Width = 571
-        Height = 455
+        Height = 595
         Align = alClient
         BevelOuter = bvNone
         TabOrder = 1
+        ExplicitHeight = 455
+        object splToolInfo: TSplitter
+          Left = 0
+          Top = 100
+          Width = 571
+          Height = 5
+          Cursor = crVSplit
+          Align = alTop
+          ResizeStyle = rsUpdate
+        end
         object memToolInfo: TMemo
           Left = 0
           Top = 0
@@ -470,30 +180,22 @@ object frmMain: TfrmMain
           ScrollBars = ssVertical
           TabOrder = 0
         end
-        object splToolInfo: TSplitter
-          Left = 0
-          Top = 100
-          Width = 571
-          Height = 5
-          Cursor = crVSplit
-          Align = alTop
-          ResizeStyle = rsUpdate
-        end
         object pcTool: TPageControl
           Left = 0
           Top = 105
           Width = 571
-          Height = 350
+          Height = 490
           ActivePage = tsToolParams
           Align = alClient
           TabOrder = 1
+          ExplicitHeight = 350
           object tsToolParams: TTabSheet
             Caption = 'Parameters'
             object lvToolParams: TListView
               Left = 0
               Top = 0
               Width = 563
-              Height = 320
+              Height = 460
               Align = alClient
               Columns = <
                 item
@@ -517,6 +219,7 @@ object frmMain: TfrmMain
               RowSelect = True
               TabOrder = 0
               ViewStyle = vsReport
+              ExplicitHeight = 320
             end
           end
           object tsToolJSON: TTabSheet
@@ -526,7 +229,7 @@ object frmMain: TfrmMain
               Left = 0
               Top = 0
               Width = 563
-              Height = 320
+              Height = 460
               Align = alClient
               Font.Charset = DEFAULT_CHARSET
               Font.Color = clWindowText
@@ -538,11 +241,21 @@ object frmMain: TfrmMain
               ScrollBars = ssBoth
               TabOrder = 0
               WordWrap = False
+              ExplicitHeight = 320
             end
           end
           object tsToolCall: TTabSheet
             Caption = 'Call'
             ImageIndex = 2
+            object splToolCall: TSplitter
+              Left = 0
+              Top = 170
+              Width = 563
+              Height = 5
+              Cursor = crVSplit
+              Align = alTop
+              ResizeStyle = rsUpdate
+            end
             object pcArguments: TPageControl
               Left = 0
               Top = 0
@@ -586,15 +299,6 @@ object frmMain: TfrmMain
                 end
               end
             end
-            object splToolCall: TSplitter
-              Left = 0
-              Top = 170
-              Width = 563
-              Height = 5
-              Cursor = crVSplit
-              Align = alTop
-              ResizeStyle = rsUpdate
-            end
             object pnlToolCall: TPanel
               Left = 0
               Top = 175
@@ -609,7 +313,7 @@ object frmMain: TfrmMain
               object lblToolLogLevel: TLabel
                 Left = 180
                 Top = 10
-                Width = 45
+                Width = 47
                 Height = 15
                 Caption = 'Log level'
               end
@@ -695,9 +399,9 @@ object frmMain: TfrmMain
             end
             object memToolResult: TMemo
               Left = 0
-              Top = 210
+              Top = 234
               Width = 563
-              Height = 110
+              Height = 226
               Align = alClient
               Font.Charset = DEFAULT_CHARSET
               Font.Color = clWindowText
@@ -709,6 +413,7 @@ object frmMain: TfrmMain
               ScrollBars = ssBoth
               TabOrder = 2
               WordWrap = False
+              ExplicitHeight = 86
             end
           end
         end
@@ -717,14 +422,23 @@ object frmMain: TfrmMain
     object tsResources: TTabSheet
       Caption = 'Resources'
       ImageIndex = 2
+      object splResources: TSplitter
+        Left = 440
+        Top = 0
+        Width = 5
+        Height = 595
+        ResizeStyle = rsUpdate
+        ExplicitHeight = 455
+      end
       object pnlResources: TPanel
         Left = 0
         Top = 0
         Width = 440
-        Height = 455
+        Height = 595
         Align = alLeft
         BevelOuter = bvNone
         TabOrder = 0
+        ExplicitHeight = 455
         object edtResourceFilter: TEdit
           AlignWithMargins = True
           Left = 3
@@ -740,7 +454,7 @@ object frmMain: TfrmMain
           Left = 0
           Top = 29
           Width = 440
-          Height = 426
+          Height = 566
           Align = alClient
           Columns = <
             item
@@ -761,23 +475,27 @@ object frmMain: TfrmMain
           TabOrder = 1
           ViewStyle = vsReport
           OnSelectItem = lvResourcesSelectItem
+          ExplicitHeight = 426
         end
-      end
-      object splResources: TSplitter
-        Left = 440
-        Top = 0
-        Width = 5
-        Height = 455
-        ResizeStyle = rsUpdate
       end
       object pnlResource: TPanel
         Left = 445
         Top = 0
         Width = 571
-        Height = 455
+        Height = 595
         Align = alClient
         BevelOuter = bvNone
         TabOrder = 1
+        ExplicitHeight = 455
+        object splResourceInfo: TSplitter
+          Left = 0
+          Top = 170
+          Width = 571
+          Height = 5
+          Cursor = crVSplit
+          Align = alTop
+          ResizeStyle = rsUpdate
+        end
         object memResourceInfo: TMemo
           Left = 0
           Top = 0
@@ -788,30 +506,22 @@ object frmMain: TfrmMain
           ScrollBars = ssVertical
           TabOrder = 0
         end
-        object splResourceInfo: TSplitter
-          Left = 0
-          Top = 170
-          Width = 571
-          Height = 5
-          Cursor = crVSplit
-          Align = alTop
-          ResizeStyle = rsUpdate
-        end
         object pcResource: TPageControl
           Left = 0
           Top = 175
           Width = 571
-          Height = 280
+          Height = 420
           ActivePage = tsResourceJSON
           Align = alClient
           TabOrder = 1
+          ExplicitHeight = 280
           object tsResourceJSON: TTabSheet
             Caption = 'Definition'
             object memResourceJSON: TMemo
               Left = 0
               Top = 0
               Width = 563
-              Height = 250
+              Height = 390
               Align = alClient
               Font.Charset = DEFAULT_CHARSET
               Font.Color = clWindowText
@@ -823,6 +533,7 @@ object frmMain: TfrmMain
               ScrollBars = ssBoth
               TabOrder = 0
               WordWrap = False
+              ExplicitHeight = 250
             end
           end
           object tsResourceRead: TTabSheet
@@ -830,13 +541,14 @@ object frmMain: TfrmMain
             ImageIndex = 1
             object imgResource: TImage
               Left = 0
-              Top = 110
+              Top = 250
               Width = 563
               Height = 140
               Align = alBottom
               Center = True
               Proportional = True
               Visible = False
+              ExplicitTop = 110
             end
             object vleTemplate: TValueListEditor
               Left = 0
@@ -844,7 +556,6 @@ object frmMain: TfrmMain
               Width = 563
               Height = 80
               Align = alTop
-              KeyOptions = []
               ScrollBars = ssVertical
               TabOrder = 0
               TitleCaptions.Strings = (
@@ -917,14 +628,23 @@ object frmMain: TfrmMain
     object tsPrompts: TTabSheet
       Caption = 'Prompts'
       ImageIndex = 3
+      object splPrompts: TSplitter
+        Left = 440
+        Top = 0
+        Width = 5
+        Height = 595
+        ResizeStyle = rsUpdate
+        ExplicitHeight = 455
+      end
       object pnlPrompts: TPanel
         Left = 0
         Top = 0
         Width = 440
-        Height = 455
+        Height = 595
         Align = alLeft
         BevelOuter = bvNone
         TabOrder = 0
+        ExplicitHeight = 455
         object edtPromptFilter: TEdit
           AlignWithMargins = True
           Left = 3
@@ -940,7 +660,7 @@ object frmMain: TfrmMain
           Left = 0
           Top = 29
           Width = 440
-          Height = 426
+          Height = 566
           Align = alClient
           Columns = <
             item
@@ -957,23 +677,27 @@ object frmMain: TfrmMain
           TabOrder = 1
           ViewStyle = vsReport
           OnSelectItem = lvPromptsSelectItem
+          ExplicitHeight = 426
         end
-      end
-      object splPrompts: TSplitter
-        Left = 440
-        Top = 0
-        Width = 5
-        Height = 455
-        ResizeStyle = rsUpdate
       end
       object pnlPrompt: TPanel
         Left = 445
         Top = 0
         Width = 571
-        Height = 455
+        Height = 595
         Align = alClient
         BevelOuter = bvNone
         TabOrder = 1
+        ExplicitHeight = 455
+        object splPromptInfo: TSplitter
+          Left = 0
+          Top = 170
+          Width = 571
+          Height = 5
+          Cursor = crVSplit
+          Align = alTop
+          ResizeStyle = rsUpdate
+        end
         object memPromptInfo: TMemo
           Left = 0
           Top = 0
@@ -984,30 +708,22 @@ object frmMain: TfrmMain
           ScrollBars = ssVertical
           TabOrder = 0
         end
-        object splPromptInfo: TSplitter
-          Left = 0
-          Top = 170
-          Width = 571
-          Height = 5
-          Cursor = crVSplit
-          Align = alTop
-          ResizeStyle = rsUpdate
-        end
         object pcPrompt: TPageControl
           Left = 0
           Top = 175
           Width = 571
-          Height = 280
+          Height = 420
           ActivePage = tsPromptArgs
           Align = alClient
           TabOrder = 1
+          ExplicitHeight = 280
           object tsPromptArgs: TTabSheet
             Caption = 'Arguments'
             object lvPromptArgs: TListView
               Left = 0
               Top = 0
               Width = 563
-              Height = 250
+              Height = 390
               Align = alClient
               Columns = <
                 item
@@ -1027,6 +743,7 @@ object frmMain: TfrmMain
               RowSelect = True
               TabOrder = 0
               ViewStyle = vsReport
+              ExplicitHeight = 250
             end
           end
           object tsPromptJSON: TTabSheet
@@ -1036,7 +753,7 @@ object frmMain: TfrmMain
               Left = 0
               Top = 0
               Width = 563
-              Height = 250
+              Height = 390
               Align = alClient
               Font.Charset = DEFAULT_CHARSET
               Font.Color = clWindowText
@@ -1048,6 +765,7 @@ object frmMain: TfrmMain
               ScrollBars = ssBoth
               TabOrder = 0
               WordWrap = False
+              ExplicitHeight = 250
             end
           end
           object tsPromptGet: TTabSheet
@@ -1059,7 +777,6 @@ object frmMain: TfrmMain
               Width = 563
               Height = 80
               Align = alTop
-              KeyOptions = []
               ScrollBars = ssVertical
               TabOrder = 0
               TitleCaptions.Strings = (
@@ -1106,7 +823,7 @@ object frmMain: TfrmMain
               Left = 0
               Top = 115
               Width = 563
-              Height = 135
+              Height = 275
               Align = alClient
               Font.Charset = DEFAULT_CHARSET
               Font.Color = clWindowText
@@ -1118,6 +835,7 @@ object frmMain: TfrmMain
               ScrollBars = ssBoth
               TabOrder = 2
               WordWrap = False
+              ExplicitHeight = 135
             end
           end
         end
@@ -1130,7 +848,7 @@ object frmMain: TfrmMain
         Left = 0
         Top = 0
         Width = 1016
-        Height = 455
+        Height = 595
         Align = alClient
         Columns = <
           item
@@ -1156,11 +874,20 @@ object frmMain: TfrmMain
         ViewStyle = vsReport
         OnCustomDrawItem = lvChecksCustomDrawItem
         OnDblClick = lvChecksDblClick
+        ExplicitHeight = 455
       end
     end
     object tsTraffic: TTabSheet
       Caption = 'Traffic'
       ImageIndex = 5
+      object splTraffic: TSplitter
+        Left = 580
+        Top = 37
+        Width = 5
+        Height = 558
+        ResizeStyle = rsUpdate
+        ExplicitHeight = 418
+      end
       object pnlTrafficBar: TPanel
         Left = 0
         Top = 0
@@ -1217,7 +944,7 @@ object frmMain: TfrmMain
         Left = 0
         Top = 37
         Width = 580
-        Height = 418
+        Height = 558
         Align = alLeft
         Columns = <
           item
@@ -1239,7 +966,6 @@ object frmMain: TfrmMain
           item
             Alignment = taRightJustify
             Caption = 'ms'
-            Width = 50
           end
           item
             Alignment = taRightJustify
@@ -1257,19 +983,13 @@ object frmMain: TfrmMain
         OnCustomDrawItem = lvTrafficCustomDrawItem
         OnData = lvTrafficData
         OnSelectItem = lvTrafficSelectItem
-      end
-      object splTraffic: TSplitter
-        Left = 580
-        Top = 37
-        Width = 5
-        Height = 418
-        ResizeStyle = rsUpdate
+        ExplicitHeight = 418
       end
       object memTraffic: TMemo
         Left = 585
         Top = 37
         Width = 431
-        Height = 418
+        Height = 558
         Align = alClient
         Font.Charset = DEFAULT_CHARSET
         Font.Color = clWindowText
@@ -1281,6 +1001,7 @@ object frmMain: TfrmMain
         ScrollBars = ssBoth
         TabOrder = 2
         WordWrap = False
+        ExplicitHeight = 418
       end
     end
     object tsLog: TTabSheet
@@ -1290,7 +1011,7 @@ object frmMain: TfrmMain
         Left = 0
         Top = 0
         Width = 1016
-        Height = 455
+        Height = 595
         Align = alClient
         Font.Charset = DEFAULT_CHARSET
         Font.Color = clWindowText
@@ -1302,16 +1023,432 @@ object frmMain: TfrmMain
         ScrollBars = ssBoth
         TabOrder = 0
         WordWrap = False
+        ExplicitHeight = 455
       end
     end
   end
   object sbStatus: TStatusBar
     Left = 0
-    Top = 737
+    Top = 866
     Width = 1040
     Height = 19
     Panels = <>
     SimplePanel = True
+    ExplicitTop = 737
+  end
+  object pnlHeader: TPanel
+    Left = 0
+    Top = 0
+    Width = 1040
+    Height = 225
+    Align = alTop
+    TabOrder = 2
+    object pnlBuiltWith: TPanel
+      Left = 1
+      Top = 1
+      Width = 122
+      Height = 223
+      Align = alLeft
+      BevelOuter = bvNone
+      TabOrder = 0
+      object imgExplorer: TVirtualImage
+        Left = 0
+        Top = 0
+        Width = 122
+        Height = 123
+        Align = alClient
+        ImageCollection = dmImages.icLogos
+        ImageWidth = 0
+        ImageHeight = 0
+        ImageIndex = 0
+        ImageName = 'explorer'
+        ExplicitLeft = 68
+        ExplicitTop = 20
+        ExplicitWidth = 128
+        ExplicitHeight = 128
+      end
+      object lblTitle: TLabel
+        Left = 0
+        Top = 123
+        Width = 122
+        Height = 23
+        Align = alBottom
+        Alignment = taCenter
+        AutoSize = False
+        Caption = 'MCP Explorer'
+        Font.Charset = ANSI_CHARSET
+        Font.Color = clBlack
+        Font.Height = -19
+        Font.Name = 'Segoe UI Semibold'
+        Font.Style = [fsBold]
+        ParentFont = False
+        ExplicitTop = 70
+        ExplicitWidth = 112
+      end
+      object lblBuiltWith: TLabel
+        Left = 0
+        Top = 146
+        Width = 122
+        Height = 22
+        Align = alBottom
+        Alignment = taCenter
+        AutoSize = False
+        Caption = 'Built with'
+        Font.Charset = DEFAULT_CHARSET
+        Font.Color = clGray
+        Font.Height = -13
+        Font.Name = 'Segoe UI'
+        Font.Style = []
+        ParentFont = False
+        ExplicitLeft = 8
+        ExplicitTop = 240
+        ExplicitWidth = 264
+      end
+      object imgMCPConnect: TVirtualImage
+        Left = 0
+        Top = 168
+        Width = 122
+        Height = 55
+        Align = alBottom
+        ImageCollection = dmImages.icLogos
+        ImageWidth = 0
+        ImageHeight = 0
+        ImageIndex = 1
+        ImageName = 'mcpconnect'
+      end
+    end
+    object pnlConnection: TPanel
+      Left = 123
+      Top = 1
+      Width = 916
+      Height = 223
+      Align = alClient
+      BevelOuter = bvNone
+      TabOrder = 1
+      ExplicitLeft = 170
+      ExplicitWidth = 870
+      ExplicitHeight = 303
+      object pnlProfile: TPanel
+        Left = 0
+        Top = 0
+        Width = 916
+        Height = 36
+        Align = alTop
+        BevelOuter = bvNone
+        TabOrder = 0
+        ExplicitWidth = 936
+        DesignSize = (
+          916
+          36)
+        object lblProfile: TLabel
+          Left = 12
+          Top = 11
+          Width = 34
+          Height = 15
+          Caption = 'P&rofile'
+          FocusControl = cbbProfile
+        end
+        object cbbProfile: TComboBox
+          Left = 52
+          Top = 11
+          Width = 350
+          Height = 23
+          Style = csDropDownList
+          TabOrder = 0
+          OnSelect = cbbProfileSelect
+        end
+        object btnProfileSave: TButton
+          Left = 414
+          Top = 10
+          Width = 81
+          Height = 25
+          Action = actProfileSave
+          TabOrder = 1
+        end
+        object btnProfileDelete: TButton
+          Left = 501
+          Top = 10
+          Width = 81
+          Height = 25
+          Action = actProfileDelete
+          TabOrder = 2
+        end
+        object btnProfileImport: TButton
+          Left = 588
+          Top = 10
+          Width = 81
+          Height = 25
+          Action = actProfileImport
+          TabOrder = 3
+        end
+        object btnExport: TButton
+          Left = 722
+          Top = 10
+          Width = 178
+          Height = 25
+          Action = actExport
+          Anchors = [akTop, akRight]
+          TabOrder = 4
+          ExplicitLeft = 676
+        end
+      end
+      object pcTransport: TPageControl
+        AlignWithMargins = True
+        Left = 8
+        Top = 44
+        Width = 698
+        Height = 179
+        Margins.Left = 8
+        Margins.Top = 8
+        Margins.Right = 0
+        Margins.Bottom = 0
+        ActivePage = tsHTTP
+        Align = alClient
+        TabOrder = 1
+        ExplicitLeft = 512
+        ExplicitTop = 66
+        ExplicitWidth = 654
+        ExplicitHeight = 192
+        object tsHTTP: TTabSheet
+          Caption = 'HTTP'
+          DesignSize = (
+            690
+            149)
+          object lblURL: TLabel
+            Left = 12
+            Top = 15
+            Width = 21
+            Height = 15
+            Caption = '&URL'
+            FocusControl = edtURL
+          end
+          object lblToken: TLabel
+            Left = 12
+            Top = 45
+            Width = 66
+            Height = 15
+            Caption = '&Bearer token'
+            FocusControl = edtToken
+          end
+          object lblHeaders: TLabel
+            Left = 12
+            Top = 75
+            Width = 68
+            Height = 30
+            Caption = '&Headers'#13#10'Name=Value'
+            FocusControl = memHeaders
+          end
+          object edtURL: TEdit
+            Left = 96
+            Top = 12
+            Width = 582
+            Height = 23
+            Anchors = [akLeft, akTop, akRight]
+            TabOrder = 0
+            Text = 'http://localhost:8080/mcp'
+            ExplicitWidth = 602
+          end
+          object edtToken: TEdit
+            Left = 96
+            Top = 42
+            Width = 582
+            Height = 23
+            Anchors = [akLeft, akTop, akRight]
+            PasswordChar = '*'
+            TabOrder = 1
+            ExplicitWidth = 602
+          end
+          object memHeaders: TMemo
+            Left = 96
+            Top = 72
+            Width = 582
+            Height = 65
+            Anchors = [akLeft, akTop, akRight, akBottom]
+            ScrollBars = ssVertical
+            TabOrder = 2
+            WordWrap = False
+            ExplicitWidth = 602
+            ExplicitHeight = 78
+          end
+        end
+        object tsStdio: TTabSheet
+          Caption = 'stdio'
+          ImageIndex = 1
+          DesignSize = (
+            690
+            149)
+          object lblCommand: TLabel
+            Left = 12
+            Top = 15
+            Width = 57
+            Height = 15
+            Caption = 'C&ommand'
+            FocusControl = edtCommand
+          end
+          object lblWorkingDir: TLabel
+            Left = 12
+            Top = 45
+            Width = 62
+            Height = 15
+            Caption = '&Working dir'
+            FocusControl = edtWorkingDir
+          end
+          object lblArguments: TLabel
+            Left = 12
+            Top = 75
+            Width = 62
+            Height = 30
+            Caption = '&Arguments'#13#10'one per line'
+            FocusControl = memArguments
+          end
+          object lblEnvironment: TLabel
+            Left = 320
+            Top = 75
+            Width = 70
+            Height = 30
+            Caption = '&Environment'#13#10'NAME=value'
+            FocusControl = memEnvironment
+          end
+          object edtCommand: TEdit
+            Left = 96
+            Top = 12
+            Width = 495
+            Height = 23
+            Anchors = [akLeft, akTop, akRight]
+            TabOrder = 0
+            Text = 'MCPServerStdio.exe'
+            ExplicitWidth = 515
+          end
+          object btnBrowse: TButton
+            Left = 597
+            Top = 11
+            Width = 81
+            Height = 25
+            Anchors = [akTop, akRight]
+            Caption = 'Browse...'
+            TabOrder = 1
+            OnClick = btnBrowseClick
+            ExplicitLeft = 617
+          end
+          object edtWorkingDir: TEdit
+            Left = 96
+            Top = 42
+            Width = 582
+            Height = 23
+            Anchors = [akLeft, akTop, akRight]
+            TabOrder = 2
+            ExplicitWidth = 602
+          end
+          object memArguments: TMemo
+            Left = 96
+            Top = 72
+            Width = 210
+            Height = 65
+            Anchors = [akLeft, akTop, akBottom]
+            ScrollBars = ssVertical
+            TabOrder = 3
+            WordWrap = False
+            ExplicitHeight = 78
+          end
+          object memEnvironment: TMemo
+            Left = 402
+            Top = 72
+            Width = 276
+            Height = 65
+            Anchors = [akLeft, akTop, akRight, akBottom]
+            ScrollBars = ssVertical
+            TabOrder = 4
+            WordWrap = False
+            ExplicitWidth = 296
+            ExplicitHeight = 78
+          end
+        end
+      end
+      object pnlActions: TPanel
+        Left = 706
+        Top = 36
+        Width = 210
+        Height = 187
+        Align = alRight
+        BevelOuter = bvNone
+        TabOrder = 2
+        ExplicitLeft = 662
+        ExplicitHeight = 200
+        object lblProtocol: TLabel
+          Left = 16
+          Top = 12
+          Width = 45
+          Height = 15
+          Caption = '&Protocol'
+          FocusControl = cbbProtocol
+        end
+        object lblTimeout: TLabel
+          Left = 16
+          Top = 60
+          Width = 99
+          Height = 15
+          Caption = '&Timeout (seconds)'
+          FocusControl = edtTimeout
+        end
+        object cbbProtocol: TComboBox
+          Left = 16
+          Top = 30
+          Width = 178
+          Height = 23
+          Style = csDropDownList
+          ItemIndex = 0
+          TabOrder = 0
+          Text = 'Auto'
+          Items.Strings = (
+            'Auto'
+            '2026-07-28 only'
+            'Legacy (initialize)')
+        end
+        object edtTimeout: TEdit
+          Left = 16
+          Top = 78
+          Width = 178
+          Height = 23
+          MaxLength = 4
+          NumbersOnly = True
+          TabOrder = 1
+          Text = '30'
+        end
+        object btnConnect: TButton
+          Left = 16
+          Top = 116
+          Width = 86
+          Height = 28
+          Action = actConnect
+          Default = True
+          TabOrder = 2
+        end
+        object btnDisconnect: TButton
+          Left = 108
+          Top = 116
+          Width = 86
+          Height = 28
+          Action = actDisconnect
+          TabOrder = 3
+        end
+        object btnRefresh: TButton
+          Left = 16
+          Top = 150
+          Width = 86
+          Height = 28
+          Action = actRefresh
+          TabOrder = 4
+        end
+        object btnCancel: TButton
+          Left = 108
+          Top = 150
+          Width = 86
+          Height = 28
+          Action = actCancel
+          TabOrder = 5
+        end
+      end
+    end
   end
   object aclMain: TActionList
     Left = 648
@@ -1379,7 +1516,9 @@ object frmMain: TfrmMain
     end
   end
   object dlgCommand: TOpenDialog
-    Filter = 'Programs (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|All files (*.*)|*.*'
+    Filter = 
+      'Programs (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|All files (*.*)|*' +
+      '.*'
     Options = [ofHideReadOnly, ofPathMustExist, ofFileMustExist, ofEnableSizing]
     Left = 720
     Top = 304

@@ -17,7 +17,7 @@ interface
 uses
   System.SysUtils, System.Classes, System.Actions, System.Generics.Collections,
   Vcl.Controls, Vcl.Forms, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.ComCtrls, Vcl.ActnList, Vcl.Dialogs,
-  Vcl.Grids, Vcl.ValEdit,
+  Vcl.Grids, Vcl.ValEdit, Vcl.VirtualImage,
 
   MCPConnect.Client,
   MCPConnect.MCP.Types.Tool,
@@ -38,41 +38,6 @@ type
   TWorkDoneProc = reference to procedure(AError: Exception);
 
   TfrmMain = class(TForm)
-    pnlConnection: TPanel;
-    pnlProfile: TPanel;
-    lblProfile: TLabel;
-    cbbProfile: TComboBox;
-    btnProfileSave: TButton;
-    btnProfileDelete: TButton;
-    btnProfileImport: TButton;
-    btnExport: TButton;
-    pcTransport: TPageControl;
-    tsHTTP: TTabSheet;
-    lblURL: TLabel;
-    lblToken: TLabel;
-    lblHeaders: TLabel;
-    edtURL: TEdit;
-    edtToken: TEdit;
-    memHeaders: TMemo;
-    tsStdio: TTabSheet;
-    lblCommand: TLabel;
-    lblWorkingDir: TLabel;
-    lblArguments: TLabel;
-    lblEnvironment: TLabel;
-    edtCommand: TEdit;
-    btnBrowse: TButton;
-    edtWorkingDir: TEdit;
-    memArguments: TMemo;
-    memEnvironment: TMemo;
-    pnlActions: TPanel;
-    lblProtocol: TLabel;
-    lblTimeout: TLabel;
-    cbbProtocol: TComboBox;
-    edtTimeout: TEdit;
-    btnConnect: TButton;
-    btnDisconnect: TButton;
-    btnRefresh: TButton;
-    btnCancel: TButton;
     pcMain: TPageControl;
     tsServer: TTabSheet;
     lvServer: TListView;
@@ -185,6 +150,47 @@ type
     dlgResource: TSaveDialog;
     dlgTraffic: TSaveDialog;
     tmrCancel: TTimer;
+    pnlHeader: TPanel;
+    pnlBuiltWith: TPanel;
+    pnlConnection: TPanel;
+    pnlProfile: TPanel;
+    lblProfile: TLabel;
+    cbbProfile: TComboBox;
+    btnProfileSave: TButton;
+    btnProfileDelete: TButton;
+    btnProfileImport: TButton;
+    btnExport: TButton;
+    pcTransport: TPageControl;
+    tsHTTP: TTabSheet;
+    lblURL: TLabel;
+    lblToken: TLabel;
+    lblHeaders: TLabel;
+    edtURL: TEdit;
+    edtToken: TEdit;
+    memHeaders: TMemo;
+    tsStdio: TTabSheet;
+    lblCommand: TLabel;
+    lblWorkingDir: TLabel;
+    lblArguments: TLabel;
+    lblEnvironment: TLabel;
+    edtCommand: TEdit;
+    btnBrowse: TButton;
+    edtWorkingDir: TEdit;
+    memArguments: TMemo;
+    memEnvironment: TMemo;
+    pnlActions: TPanel;
+    lblProtocol: TLabel;
+    lblTimeout: TLabel;
+    cbbProtocol: TComboBox;
+    edtTimeout: TEdit;
+    btnConnect: TButton;
+    btnDisconnect: TButton;
+    btnRefresh: TButton;
+    btnCancel: TButton;
+    imgExplorer: TVirtualImage;
+    lblTitle: TLabel;
+    lblBuiltWith: TLabel;
+    imgMCPConnect: TVirtualImage;
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure FormCloseQuery(Sender: TObject; var CanClose: Boolean);
@@ -345,6 +351,7 @@ uses
   MCPExplorer.Definitions,
   MCPExplorer.Describe,
   MCPExplorer.Frame.Field,
+  MCPExplorer.Images,
   MCPExplorer.ResultCheck,
   MCPExplorer.ToolCall,
   MCPExplorer.UriTemplate;

@@ -12,6 +12,7 @@ program MCPExplorer;
 
     * MCPExplorer.Form.Main   the UI. Every control is on the form at design time:
                               open it in the Form Designer to change the layout.
+    * MCPExplorer.Form.Splash the splash screen; MCPExplorer.Images holds the logos.
     * MCPExplorer.Frame.ToolForm, .Frame.Field
                               the arguments of a tool as a form, a frame for each.
     * MCPExplorer.ToolFields  how each parameter is edited, from the inputSchema.
@@ -40,6 +41,8 @@ program MCPExplorer;
 uses
   Vcl.Forms,
   MCPExplorer.Form.Main in 'MCPExplorer.Form.Main.pas' {frmMain},
+  MCPExplorer.Form.Splash in 'MCPExplorer.Form.Splash.pas' {frmSplash},
+  MCPExplorer.Images in 'MCPExplorer.Images.pas' {dmImages: TDataModule},
   MCPExplorer.Frame.Field in 'MCPExplorer.Frame.Field.pas' {fraField: TFrame},
   MCPExplorer.Frame.ToolForm in 'MCPExplorer.Frame.ToolForm.pas' {fraToolForm: TFrame},
   MCPExplorer.Connection in 'MCPExplorer.Connection.pas',
@@ -65,6 +68,9 @@ begin
   Application.Initialize;
   Application.MainFormOnTaskbar := True;
   Application.Title := 'MCP Explorer';
+  // First: the forms take their logos from it
+  Application.CreateForm(TdmImages, dmImages);
+  TfrmSplash.Display;
   Application.CreateForm(TfrmMain, frmMain);
   Application.Run;
 end.

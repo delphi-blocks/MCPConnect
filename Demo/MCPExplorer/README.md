@@ -185,7 +185,6 @@ up, a transport failure.
 | `MCPExplorer.Describe.pas` | turns a tool, a resource or a prompt into text |
 | `MCPExplorer.CallEvents.pas` | the progress and the log messages of a call as text, with no VCL |
 | `MCPExplorer.Content.pas` | turns contents, prompt messages and errors into text, with no VCL |
-| `MCPExplorer.UriTemplate.pas` | expands a URI template (RFC 6570), with no VCL: `ReadResource` takes the URI |
 | `MCPExplorer.ToolCall.pas` | the arguments and the result of a tool call as text, with no VCL |
 | `MCPExplorer.ResultCheck.pas` | the `structuredContent` against the `outputSchema`, with the validator of Neon and no VCL |
 | `MCPExplorer.Checks.pas` | the checks, with no VCL: one method per kind of item |

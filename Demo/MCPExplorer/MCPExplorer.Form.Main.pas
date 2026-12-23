@@ -344,6 +344,7 @@ uses
 
   Neon.Core.Nullables,
 
+  MCPConnect.Client.UriTemplate,
   MCPConnect.MCP.Types.Base,
 
   MCPExplorer.Checks,
@@ -354,8 +355,7 @@ uses
   MCPExplorer.Frame.Field,
   MCPExplorer.Images,
   MCPExplorer.ResultCheck,
-  MCPExplorer.ToolCall,
-  MCPExplorer.UriTemplate;
+  MCPExplorer.ToolCall;
 
 const
   NOT_DECLARED = 'not declared';
@@ -1556,7 +1556,8 @@ begin
   // No resource while the editor is filled: that is not the user typing
   FResource := nil;
   if AItem is TMCPResourceTemplate then
-    FillEditor(vleTemplate, EditKey(AItem), TUriTemplate.Names(TMCPResourceTemplate(AItem).UriTemplate.GetValueOrDefault('')))
+    FillEditor(vleTemplate, EditKey(AItem),
+      TMCPUriTemplate.Names(TMCPResourceTemplate(AItem).UriTemplate.GetValueOrDefault('')))
   else
     FillEditor(vleTemplate, '', []);
   FResource := AItem;
@@ -1573,12 +1574,23 @@ begin
 end;
 
 procedure TfrmMain.vleTemplateStringsChange(Sender: TObject);
+var
+  LValues: TDictionary<string, string>;
+  LIndex: Integer;
 begin
   if not (FResource is TMCPResourceTemplate) then
     Exit;
 
-  edtResourceUri.Text := TUriTemplate.Expand(TMCPResourceTemplate(FResource).UriTemplate.GetValueOrDefault(''),
-    vleTemplate.Strings);
+  LValues := TDictionary<string, string>.Create;
+  try
+    // A row left blank is a value not given, rather than an empty one
+    for LIndex := 0 to vleTemplate.Strings.Count - 1 do
+      if vleTemplate.Strings.ValueFromIndex[LIndex] <> '' then
+        LValues.AddOrSetValue(vleTemplate.Strings.Names[LIndex], vleTemplate.Strings.ValueFromIndex[LIndex]);
+    edtResourceUri.Text := TMCPUriTemplate.Expand(TMCPResourceTemplate(FResource).UriTemplate.GetValueOrDefault(''), LValues);
+  finally
+    LValues.Free;
+  end;
   FArguments.AddOrSetValue(EditKey(FResource), vleTemplate.Strings.Text);
 end;
 

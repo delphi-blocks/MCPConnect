@@ -109,7 +109,6 @@
         <DCCReference Include="MCPExplorer.Describe.pas"/>
         <DCCReference Include="MCPExplorer.CallEvents.pas"/>
         <DCCReference Include="MCPExplorer.Content.pas"/>
-        <DCCReference Include="MCPExplorer.UriTemplate.pas"/>
         <DCCReference Include="MCPExplorer.ToolCall.pas"/>
         <DCCReference Include="MCPExplorer.ToolFields.pas"/>
         <DCCReference Include="MCPExplorer.ResultCheck.pas"/>

@@ -28,6 +28,7 @@ This feature is under development on the `feature/mcp-2026-07-28` branch. Names 
 | Call a tool, typed result | `tools/call` | `CallTool` |
 | List resources / templates (all pages) | `resources/list`, `resources/templates/list` | `ListResources`, `ListResourceTemplates` |
 | Read a resource, typed contents | `resources/read` | `ReadResource` |
+| Expand a resource template | — | `TMCPUriTemplate` |
 | List prompts (all pages) | `prompts/list` | `ListPrompts` |
 | Get a prompt, typed messages | `prompts/get` | `GetPrompt` |
 | Argument completion | `completion/complete` | `Complete` |
@@ -331,7 +332,24 @@ begin
 end;
 ```
 
-Each content item is a `TTextResourceContents` or a `TBlobResourceContents`. The result also carries the server's cache hints, `TtlMs` and `CacheScope`, and its `ResultMeta`. To read a templated resource, expand the template yourself and pass the concrete URI.
+Each content item is a `TTextResourceContents` or a `TBlobResourceContents`. The result also carries the server's cache hints, `TtlMs` and `CacheScope`, and its `ResultMeta`.
+
+`ReadResource` takes a URI, not a template. `TMCPUriTemplate` (`MCPConnect.Client.UriTemplate`) goes from one to the other, following RFC 6570:
+
+```pascal
+LValues := TDictionary<string, string>.Create;
+try
+  LValues.Add('id', '42');
+  LResult := LClient.ReadResource(TMCPUriTemplate.Expand('todo://items/{id}{?lang}', LValues));   // todo://items/42
+finally
+  LValues.Free;
+end;
+```
+
+- `Names(ATemplate)` lists the variables, for a form or a check.
+- A variable that is not in the dictionary leaves nothing behind; one with an empty value is there: `{?lang}` gives `?lang=`.
+- All the operators and the `:n` prefix work. Values are strings only, so the `*` modifier changes nothing.
+- An expression that is not valid stays as it is written, and the text outside the expressions is never encoded: servers compare it with that of their template.
 
 `resources/read` may answer `input_required`: the client runs the [MRTR](#answering-the-server-mrtr) round trip with the same handlers `CallTool` uses.
 

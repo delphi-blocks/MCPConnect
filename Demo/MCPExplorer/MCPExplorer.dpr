@@ -25,7 +25,6 @@ program MCPExplorer;
     * MCPExplorer.Describe    turns a tool, a resource or a prompt into text.
     * MCPExplorer.CallEvents  the progress and the log messages of a call.
     * MCPExplorer.Content     turns what a call brought back into text.
-    * MCPExplorer.UriTemplate expands the URI template of a resource.
     * MCPExplorer.ToolCall    the arguments and the result of a tool call, as text.
     * MCPExplorer.ResultCheck compares the result of a tool with its outputSchema.
     * MCPExplorer.Checks      looks for mistakes in what the server declares.
@@ -54,7 +53,6 @@ uses
   MCPExplorer.Describe in 'MCPExplorer.Describe.pas',
   MCPExplorer.CallEvents in 'MCPExplorer.CallEvents.pas',
   MCPExplorer.Content in 'MCPExplorer.Content.pas',
-  MCPExplorer.UriTemplate in 'MCPExplorer.UriTemplate.pas',
   MCPExplorer.ToolCall in 'MCPExplorer.ToolCall.pas',
   MCPExplorer.ToolFields in 'MCPExplorer.ToolFields.pas',
   MCPExplorer.ResultCheck in 'MCPExplorer.ResultCheck.pas',

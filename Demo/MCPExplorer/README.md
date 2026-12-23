@@ -112,8 +112,8 @@ server for its log messages too, of that severity and up. They show as the tool 
 and stay below its result: the first 1000, the Traffic tab has the others.
 `Demo/MCPServerTest` has tools that do both, and a test for the other features too.
 
-Both are asked for in the `_meta` of the request, as 2026-07-28 does. An older server is
-asked for neither, and the level is off.
+Both are asked for in the `_meta` of the request. An older server is asked for the progress
+only: it has no log level for a single request, so the level is off.
 
 The explorer declares no capability to answer a tool that asks for input (MRTR). Such
 a tool refuses the call, or does without the answer: one that would ask for a
@@ -183,7 +183,7 @@ up, a transport failure.
 | `MCPExplorer.Definitions.pas` | the exported definitions, a `TJSONFile` |
 | `MCPExplorer.Secrets.pas` | a Neon custom serializer that encrypts a member with DPAPI |
 | `MCPExplorer.Describe.pas` | turns a tool, a resource or a prompt into text |
-| `MCPExplorer.CallEvents.pas` | reads the progress and the log messages of a call, with no VCL |
+| `MCPExplorer.CallEvents.pas` | the progress and the log messages of a call as text, with no VCL |
 | `MCPExplorer.Content.pas` | turns contents, prompt messages and errors into text, with no VCL |
 | `MCPExplorer.UriTemplate.pas` | expands a URI template (RFC 6570), with no VCL: `ReadResource` takes the URI |
 | `MCPExplorer.ToolCall.pas` | the arguments and the result of a tool call as text, with no VCL |

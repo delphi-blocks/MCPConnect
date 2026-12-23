@@ -26,7 +26,6 @@ uses
   MCPConnect.MCP.Types.Resources,
   MCPConnect.MCP.Types.Prompts,
 
-  MCPExplorer.CallEvents,
   MCPExplorer.Secrets;
 
 type
@@ -120,18 +119,6 @@ type
     FClientLock: TCriticalSection;
     FCancelled: Boolean;
 
-    /// <summary>
-    ///   Guards FListener and FToken: the thread that reads a stdio server uses them too.
-    /// </summary>
-    FListenerLock: TCriticalSection;
-    FListener: TCallListener;
-
-    /// <summary>
-    ///   The progress token of the call in progress, 0 when there is none.
-    /// </summary>
-    FToken: Integer;
-
-    FLastToken: Integer;
     FOnLog: TExplorerLogProc;
     FOnTrace: TMCPTraceHandler;
     FTools: TMCPTools;
@@ -144,7 +131,6 @@ type
     function CreateClient: TMCPClient;
     function CreateHTTPClient: TMCPClient;
     function CreateStdioClient: TMCPClient;
-    procedure Listen(const AListener: TCallListener; AToken: Integer);
     procedure HandleNotification(const ANotification: TJRPCNotification);
     procedure Log(const AMessage: string);
     procedure CheckCancelled;
@@ -187,10 +173,10 @@ type
     ///   Told of the progress and of the messages.
     /// </param>
     /// <remarks>
-    ///   A pre-2026 server is asked for neither: it knows no log level for a single request.
+    ///   ALogLevel is not sent to a pre-2026 server: it knows no log level for a single request.
     /// </remarks>
     function CallTool(const AName: string; AArguments: TJSONObject; const ALogLevel: string;
-      const AListener: TCallListener): TCallToolResult;
+      const AListener: TMCPCallListener): TCallToolResult;
 
     /// <summary>
     ///   Reads a resource and waits for its contents. AUri is a URI, not a template. The caller owns
@@ -239,8 +225,7 @@ uses
   JRPC.Connection,
 
   MCPConnect.Client.Transport.HTTP,
-  MCPConnect.Client.Transport.Stdio,
-  MCPConnect.MCP.Types.Notifications;
+  MCPConnect.Client.Transport.Stdio;
 
 const
   /// <summary>
@@ -263,7 +248,6 @@ constructor TExplorerConnection.Create(const ASettings: TExplorerSettings; const
 begin
   inherited Create;
   FClientLock := TCriticalSection.Create;
-  FListenerLock := TCriticalSection.Create;
   FSettings := ASettings;
   FOnLog := AOnLog;
   FOnTrace := AOnTrace;
@@ -272,7 +256,6 @@ end;
 destructor TExplorerConnection.Destroy;
 begin
   Close;
-  FListenerLock.Free;
   FClientLock.Free;
   inherited;
 end;
@@ -334,48 +317,9 @@ begin
   Result.OnTrace := FOnTrace;
 end;
 
-procedure TExplorerConnection.Listen(const AListener: TCallListener; AToken: Integer);
-begin
-  FListenerLock.Enter;
-  try
-    FListener := AListener;
-    FToken := AToken;
-  finally
-    FListenerLock.Leave;
-  end;
-end;
-
 procedure TExplorerConnection.HandleNotification(const ANotification: TJRPCNotification);
-var
-  LListener: TCallListener;
-  LToken: Integer;
-  LProgress: TCallProgress;
-  LMessage: TCallMessage;
 begin
-  FListenerLock.Enter;
-  try
-    LListener := FListener;
-    LToken := FToken;
-  finally
-    FListenerLock.Leave;
-  end;
-
-  // A log message names no request: with one call at a time it can only be about this one
-  if LToken <> 0 then
-  begin
-    if (ANotification.Method = MCP_NOTIFY_PROGRESS) and TCallProgress.TryRead(ANotification.Params, LToken, LProgress) then
-    begin
-      LListener.OnProgress(LProgress);
-      Exit;
-    end;
-    if (ANotification.Method = MCP_NOTIFY_MESSAGE) and TCallMessage.TryRead(ANotification.Params, LMessage) then
-    begin
-      LListener.OnMessage(LMessage);
-      Exit;
-    end;
-  end;
-
-  // A pre-2026 stdio server announces list changes this way, without being asked
+  // What no listener was told. A pre-2026 stdio server announces list changes this way, without being asked
   Log('Notification: ' + ANotification.ToJson);
 end;
 
@@ -420,33 +364,22 @@ begin
 end;
 
 function TExplorerConnection.CallTool(const AName: string; AArguments: TJSONObject; const ALogLevel: string;
-  const AListener: TCallListener): TCallToolResult;
+  const AListener: TMCPCallListener): TCallToolResult;
 var
   LParams: TCallToolRequestParams;
   LLevel: TMCPLogLevel;
 begin
   FCancelled := False;
-  if FClient.IsLegacy then
-    Exit(FClient.CallTool(AName, AArguments));
-
   LParams := TCallToolRequestParams.Create;
   try
     LParams.Name := AName;
     LParams.Arguments.Free;
     LParams.Arguments := AArguments.Clone as TJSONObject;
 
-    // Another one for each call: a notification that comes late is not taken for this call's
-    Inc(FLastToken);
-    LParams.RequestMeta.SetProgressToken(FLastToken);
     if MCPLogLevelFromName(ALogLevel, LLevel) then
       LParams.RequestMeta.LogLevel := LLevel;
 
-    Listen(AListener, FLastToken);
-    try
-      Result := FClient.CallTool(LParams);
-    finally
-      Listen(Default(TCallListener), 0);
-    end;
+    Result := FClient.CallTool(LParams, AListener);
   finally
     LParams.Free;
   end;

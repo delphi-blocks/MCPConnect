@@ -134,6 +134,7 @@ uses
   MCPConnect.Tests.Client.Stdio in 'MCPConnect.Tests.Client.Stdio.pas',
   MCPConnect.Tests.Client.Headers in 'MCPConnect.Tests.Client.Headers.pas',
   MCPConnect.Tests.Client.Cancel in 'MCPConnect.Tests.Client.Cancel.pas',
+  MCPConnect.Tests.Client.Listener in 'MCPConnect.Tests.Client.Listener.pas',
   MCPConnect.Tests.Client.Trace in 'MCPConnect.Tests.Client.Trace.pas';
 
 var

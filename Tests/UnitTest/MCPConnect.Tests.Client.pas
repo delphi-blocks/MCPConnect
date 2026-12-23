@@ -180,6 +180,7 @@ type
     [Test] procedure TestListToolsFollowsPaging;
     [Test] procedure TestCallReturnsRawResult;
     [Test] procedure TestProgressAndLogNotifications;
+    [Test] procedure TestCallListener;
     [Test] procedure TestRemoteErrorIsTyped;
     [Test] procedure TestCallToolContentMapping;
     [Test] procedure TestCallToolArguments;
@@ -268,6 +269,7 @@ type
     [Test] procedure TestStdioListTools;
     [Test] procedure TestStdioCallToolWithMrtr;
     [Test] procedure TestStdioProgress;
+    [Test] procedure TestStdioCallListener;
   end;
 
 implementation
@@ -588,6 +590,41 @@ begin
   finally
     LParams.Free;
   end;
+end;
+
+procedure CheckListener(AClient: TMCPClient);
+var
+  LParams: TCallToolRequestParams;
+  LListener: TMCPCallListener;
+  LProgress, LMessage: string;
+begin
+  LListener.OnProgress :=
+    procedure(const AProgress: TProgressNotificationParams)
+    begin
+      LProgress := AProgress.Message.Value;
+    end;
+  LListener.OnMessage :=
+    procedure(const AMessage: TLoggingMessageNotificationParams)
+    begin
+      LMessage := AMessage.Data.Value;
+    end;
+
+  LParams := TCallToolRequestParams.Create;
+  try
+    LParams.Name := 'clienttest_ping';
+    LParams.RequestMeta.LogLevel := TMCPLogLevel.Warning;
+    AClient.CallTool(LParams, LListener).Free;
+  finally
+    LParams.Free;
+  end;
+
+  Assert.AreEqual('half way', LProgress);
+  Assert.AreEqual('a warning from the tool', LMessage);
+end;
+
+procedure TMCPClientTest.TestCallListener;
+begin
+  CheckListener(FClient);
 end;
 
 procedure TMCPClientTest.TestProgressAndLogNotifications;
@@ -1647,6 +1684,11 @@ begin
   finally
     FClient.OnElicitation := nil;
   end;
+end;
+
+procedure TMCPStdioClientTest.TestStdioCallListener;
+begin
+  CheckListener(FClient);
 end;
 
 procedure TMCPStdioClientTest.TestStdioProgress;

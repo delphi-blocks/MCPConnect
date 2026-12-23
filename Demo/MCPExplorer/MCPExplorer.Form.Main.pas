@@ -24,6 +24,7 @@ uses
   MCPConnect.MCP.Types.Tools,
   MCPConnect.MCP.Types.Resources,
   MCPConnect.MCP.Types.Prompts,
+  MCPConnect.MCP.Types.Notifications,
 
   MCPExplorer.CallEvents,
   MCPExplorer.Config,
@@ -302,7 +303,7 @@ type
     procedure SetCallTool(ATool: TMCPTool);
     procedure ShowToolForm;
     procedure ToolFormChange(Sender: TObject);
-    function CallListener(const AName: string): TCallListener;
+    function CallListener(const AName: string): TMCPCallListener;
     procedure ShowCallProgress(const AName: string; const AProgress: TCallProgress);
     procedure AddCallMessage(ATime: TDateTime; const AMessage: TCallMessage);
     procedure ShowCallLog;
@@ -1315,7 +1316,7 @@ procedure TfrmMain.actToolCallExecute(Sender: TObject);
 var
   LName, LLogLevel: string;
   LTool: TMCPTool;
-  LListener: TCallListener;
+  LListener: TMCPCallListener;
   LInvalid: TfraField;
   LArguments: TJSONObject;
   LResult: TCallToolResult;
@@ -1395,30 +1396,35 @@ begin
     end);
 end;
 
-function TfrmMain.CallListener(const AName: string): TCallListener;
+function TfrmMain.CallListener(const AName: string): TMCPCallListener;
 begin
   // Called from the worker, or from the thread that reads a stdio server. What they queue is
   // delivered before the end of the work.
   Result.OnProgress :=
-    procedure(AProgress: TCallProgress)
+    procedure(const AParams: TProgressNotificationParams)
+    var
+      LProgress: TCallProgress;
     begin
+      LProgress := TCallProgress.From(AParams);
       TThread.Queue(nil,
         procedure
         begin
-          ShowCallProgress(AName, AProgress);
+          ShowCallProgress(AName, LProgress);
         end);
     end;
 
   Result.OnMessage :=
-    procedure(AMessage: TCallMessage)
+    procedure(const AParams: TLoggingMessageNotificationParams)
     var
       LTime: TDateTime;
+      LMessage: TCallMessage;
     begin
       LTime := Now;
+      LMessage := TCallMessage.From(AParams);
       TThread.Queue(nil,
         procedure
         begin
-          AddCallMessage(LTime, AMessage);
+          AddCallMessage(LTime, LMessage);
         end);
     end;
 end;

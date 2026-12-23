@@ -32,7 +32,7 @@ This feature is under development on the `feature/mcp-2026-07-28` branch. Names 
 | Get a prompt, typed messages | `prompts/get` | `GetPrompt` |
 | Argument completion | `completion/complete` | `Complete` |
 | Answer server questions (MRTR) | `elicitation/create`, `sampling/createMessage`, `roots/list` | `OnElicitation`, `OnSampling`, `OnRoots` |
-| Progress and log notifications | `notifications/progress`, `notifications/message` | `OnNotification` |
+| Progress and log notifications | `notifications/progress`, `notifications/message` | `CallTool` with a `TMCPCallListener`, `OnNotification` |
 | Change notifications | `subscriptions/listen` | `Listen`, `IMCPSubscription` (HTTP only) |
 | Cancellation on timeout | `notifications/cancelled` | `CallTimeout` (stdio) |
 | Cancel calls in progress | stream close / `notifications/cancelled` | `Cancel` (any thread) |
@@ -448,7 +448,36 @@ Rules:
 
 ## Notifications During a Call
 
-Progress and log notifications the server sends while a call is running arrive on `OnNotification`, in order:
+The simplest way to follow one call is to give it a listener. The client creates the progress token, matches it and hands over typed params (`MCPConnect.MCP.Types.Notifications`):
+
+```pascal
+var
+  LListener: TMCPCallListener;
+begin
+  LListener := Default(TMCPCallListener);
+  LListener.OnProgress :=                                       // asks for notifications/progress
+    procedure(const AProgress: TProgressNotificationParams)
+    begin
+      Writeln('progress: ', AProgress.Progress:0:0);
+    end;
+  LListener.OnMessage :=
+    procedure(const AMessage: TLoggingMessageNotificationParams)
+    begin
+      Writeln('log: ', AMessage.Data.ToJSON);
+    end;
+
+  LParams.RequestMeta.LogLevel := TMCPLogLevel.Info;            // asks for notifications/message
+  LResult := LClient.CallTool(LParams, LListener);
+```
+
+- The params belong to the client and are valid only during the callback: copy what you keep.
+- A progress token you had set yourself is replaced for this call, and put back when it ends.
+- A log message names no request. Over HTTP it arrives on the answer of its call, so it always reaches the right listener. Over stdio all calls share one stream, so it reaches the listener only while no other thread has a call running.
+- What a listener is told does not reach `OnNotification`. Everything else does: a message that could be of two calls, progress that comes after its call ended, params that are not valid.
+- A legacy server is asked for progress too. It has no log level per request, so it decides by itself which messages to send.
+- Over stdio the callbacks run on the reader thread: do not call the client from there. One already running when the call times out or is cancelled may end after `CallTool` returned.
+
+Without a listener, progress and log notifications the server sends while a call is running arrive on `OnNotification`, in order:
 
 ```pascal
 LClient.OnNotification :=

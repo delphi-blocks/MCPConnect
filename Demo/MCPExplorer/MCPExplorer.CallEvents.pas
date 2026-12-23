@@ -1,14 +1,15 @@
 unit MCPExplorer.CallEvents;
 
 {
-  What a server says while it runs a call: how far it is and its log messages. It says so only when
-  the request asks, with a progress token and a log level in its "_meta". No state, no VCL.
+  What a server says while it runs a call: how far it is and its log messages. TMCPClient tells it to
+  the listener of the call, with objects that last as long as the callback: these are copies the form
+  can queue, and their text. No state, no VCL.
 }
 
 interface
 
 uses
-  System.SysUtils, System.JSON;
+  MCPConnect.MCP.Types.Notifications;
 
 type
   /// <summary>
@@ -24,10 +25,7 @@ type
 
     Text: string;
 
-    /// <summary>
-    ///   Reads the params of the notification. False when they are not valid, or answer another token.
-    /// </summary>
-    class function TryRead(AParams: TJSONValue; AToken: Integer; out AProgress: TCallProgress): Boolean; static;
+    class function From(AParams: TProgressNotificationParams): TCallProgress; static;
 
     /// <summary>
     ///   From 0 to 1, or -1 when there is no total.
@@ -45,55 +43,28 @@ type
     Logger: string;
     Text: string;
 
-    /// <summary>
-    ///   Reads the params of the notification. False when they are not valid.
-    /// </summary>
-    class function TryRead(AParams: TJSONValue; out AMessage: TCallMessage): Boolean; static;
+    class function From(AParams: TLoggingMessageNotificationParams): TCallMessage; static;
 
     function ToString: string;
-  end;
-
-  /// <summary>
-  ///   Who listens to a call. The two are called from the thread that reads the server, which may not
-  ///   be the one that made the call.
-  /// </summary>
-  TCallListener = record
-    OnProgress: TProc<TCallProgress>;
-    OnMessage: TProc<TCallMessage>;
   end;
 
 implementation
 
 uses
+  System.SysUtils, System.TypInfo, System.JSON,
+
   MCPConnect.MCP.Types.Base;
 
 { TCallProgress }
 
-class function TCallProgress.TryRead(AParams: TJSONValue; AToken: Integer; out AProgress: TCallProgress): Boolean;
-var
-  LToken, LValue: TJSONValue;
+class function TCallProgress.From(AParams: TProgressNotificationParams): TCallProgress;
 begin
-  AProgress := Default(TCallProgress);
-  if not (AParams is TJSONObject) then
-    Exit(False);
-
-  LToken := TJSONObject(AParams).GetValue('progressToken');
-  if not (LToken is TJSONNumber) or (LToken.Value <> AToken.ToString) then
-    Exit(False);
-
-  LValue := TJSONObject(AParams).GetValue('progress');
-  if not (LValue is TJSONNumber) then
-    Exit(False);
-  AProgress.Progress := TJSONNumber(LValue).AsDouble;
-
-  LValue := TJSONObject(AParams).GetValue('total');
-  if LValue is TJSONNumber then
-    AProgress.Total := TJSONNumber(LValue).AsDouble;
-
-  LValue := TJSONObject(AParams).GetValue('message');
-  if IsJSONString(LValue) then
-    AProgress.Text := LValue.Value;
-  Result := True;
+  Result := Default(TCallProgress);
+  Result.Progress := AParams.Progress;
+  if AParams.Total.HasValue then
+    Result.Total := AParams.Total.Value;
+  if AParams.Message.HasValue then
+    Result.Text := AParams.Message.Value;
 end;
 
 function TCallProgress.Fraction: Double;
@@ -119,30 +90,18 @@ end;
 
 { TCallMessage }
 
-class function TCallMessage.TryRead(AParams: TJSONValue; out AMessage: TCallMessage): Boolean;
-var
-  LLevel, LLogger, LData: TJSONValue;
+class function TCallMessage.From(AParams: TLoggingMessageNotificationParams): TCallMessage;
 begin
-  AMessage := Default(TCallMessage);
-  if not (AParams is TJSONObject) then
-    Exit(False);
-
-  LLevel := TJSONObject(AParams).GetValue('level');
-  LData := TJSONObject(AParams).GetValue('data');
-  if not IsJSONString(LLevel) or not Assigned(LData) then
-    Exit(False);
-
-  AMessage.Level := LLevel.Value;
-  LLogger := TJSONObject(AParams).GetValue('logger');
-  if IsJSONString(LLogger) then
-    AMessage.Logger := LLogger.Value;
+  Result := Default(TCallMessage);
+  Result.Level := GetEnumName(TypeInfo(TMCPLogLevel), Ord(AParams.Level)).ToLower;
+  if AParams.Logger.HasValue then
+    Result.Logger := AParams.Logger.Value;
 
   // The data may be any JSON; a string is its own text
-  if IsJSONString(LData) then
-    AMessage.Text := LData.Value
+  if IsJSONString(AParams.Data) then
+    Result.Text := AParams.Data.Value
   else
-    AMessage.Text := LData.ToJSON;
-  Result := True;
+    Result.Text := AParams.Data.ToJSON;
 end;
 
 function TCallMessage.ToString: string;

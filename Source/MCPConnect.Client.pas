@@ -39,6 +39,7 @@ uses
   MCPConnect.MCP.Types.Completion,
   MCPConnect.MCP.Types.Mrtr,
   MCPConnect.MCP.Types.Subscriptions,
+  MCPConnect.MCP.Types.Notifications,
   MCPConnect.MCP.Types.Errors;
 
 const
@@ -392,6 +393,37 @@ type
     const ARequest: TListRootsParams): TListRootsResult;
 
   /// <summary>
+  ///   Called with the progress of one call. AProgress is valid only for the duration of the callback.
+  /// </summary>
+  TMCPCallProgressProc = reference to procedure(const AProgress: TProgressNotificationParams);
+
+  /// <summary>
+  ///   Called with a log message of one call. AMessage is valid only for the duration of the callback.
+  /// </summary>
+  TMCPCallMessageProc = reference to procedure(const AMessage: TLoggingMessageNotificationParams);
+
+  /// <summary>
+  ///   Who listens to one call of a tool: see TMCPClient.CallTool. Either callback may be nil.
+  /// </summary>
+  /// <remarks>
+  ///   They run on the thread that reads the server: over HTTP the one that made the call, over stdio the reader thread
+  ///   of the connection. There a callback must not call the client, which would wait for an answer only that thread can
+  ///   read, and one already running when the call times out or is cancelled may end after CallTool has returned.
+  /// </remarks>
+  TMCPCallListener = record
+    /// <summary>
+    ///   Assigning it is what asks the server for progress.
+    /// </summary>
+    OnProgress: TMCPCallProgressProc;
+
+    /// <summary>
+    ///   The log messages. A 2026-07-28 server sends them only when the params set RequestMeta.LogLevel; an older one
+    ///   decides by itself.
+    /// </summary>
+    OnMessage: TMCPCallMessageProc;
+  end;
+
+  /// <summary>
   ///   Called with a notification that arrived on a subscription stream.
   /// </summary>
   /// <remarks>
@@ -554,12 +586,36 @@ type
       Ticket: Int64;
       Id: TJRPCID;
       Call: IJRPCCall;
+      ThreadId: TThreadID;
+    end;
+
+    /// <summary>
+    ///   A call that is being listened to, on the thread that made it.
+    /// </summary>
+    TListenedCall = record
+      Token: string;
+      ThreadId: TThreadID;
+      Listener: TMCPCallListener;
     end;
   private
     FInFlightLock: TCriticalSection;
     FInFlight: TList<TInFlightCall>;
     FNextTicket: Int64;
     FCancelGeneration: Integer;
+
+    /// <summary>
+    ///   Guarded by FInFlightLock too.
+    /// </summary>
+    FListened: TList<TListenedCall>;
+    FLastToken: Int64;
+
+    function AddListener(const AListener: TMCPCallListener): string;
+    procedure RemoveListener(const AToken: string);
+    function FindProgressListener(AToken: TJSONValue; out AListener: TMCPCallListener): Boolean;
+    function FindMessageListener(out AListener: TMCPCallListener): Boolean;
+    function NotifyListener(const ANotification: TJRPCNotification): Boolean;
+    class function ParseProgress(AValue: TJSONValue): TProgressNotificationParams; static;
+    class function ParseMessage(AValue: TJSONValue): TLoggingMessageNotificationParams; static;
 
     /// <summary>
     ///   The number of Cancel calls so far. An operation reads it once, when it starts, and hands it to every request it
@@ -789,6 +845,22 @@ type
     function CallTool(AParams: TCallToolRequestParams): TCallToolResult; overload;
 
     /// <summary>
+    ///   The same call, telling AListener of its progress and of its log messages while it runs.
+    /// </summary>
+    /// <remarks>
+    ///   With an OnProgress the client gives the request a progress token of its own, for this call only: one the caller
+    ///   had set is put back when the call ends. Set AParams.RequestMeta.LogLevel to ask for the messages.
+    ///
+    ///   A log message names no request. Over HTTP it arrives on the answer of its call, so it is always told to the
+    ///   right listener. Over stdio everything shares one stream: it is told to the listener only while no other thread
+    ///   has a call running.
+    ///
+    ///   What a listener is told does not reach OnNotification; everything else does, such as a message that could be
+    ///   of two calls, or a progress that comes after its call has ended.
+    /// </remarks>
+    function CallTool(AParams: TCallToolRequestParams; const AListener: TMCPCallListener): TCallToolResult; overload;
+
+    /// <summary>
     ///   Opens a subscriptions/listen stream and returns once the server has
     ///   acknowledged it.
     /// </summary>
@@ -877,7 +949,8 @@ type
 
     /// <summary>
     ///   Notifications that arrive while a call streams: progress and log
-    ///   messages, in the order the server sent them.
+    ///   messages, in the order the server sent them. Not the ones told to
+    ///   the listener of a call.
     /// </summary>
     property OnNotification: TJRPCNotificationProc read FOnNotification write FOnNotification;
 
@@ -929,9 +1002,7 @@ implementation
 uses
   System.StrUtils,
 
-  Neon.Core.Nullables,
-
-  MCPConnect.MCP.Types.Notifications;
+  Neon.Core.Nullables;
 
 type
   /// <summary>
@@ -1089,6 +1160,7 @@ begin
   FProbeTimeout := MCP_CLIENT_PROBE_TIMEOUT;
   FInFlightLock := TCriticalSection.Create;
   FInFlight := TList<TInFlightCall>.Create;
+  FListened := TList<TListenedCall>.Create;
 end;
 
 constructor TMCPClient.Create(const ATransport: IJRPCStreamingTransport);
@@ -1153,6 +1225,7 @@ begin
   if Assigned(FTraceable) and Assigned(FOnTrace) then
     FTraceable.SetTraceHandler(nil);
 
+  FListened.Free;
   FInFlight.Free;
   FInFlightLock.Free;
   FJRPC.Free;
@@ -1168,8 +1241,211 @@ begin
     FTraceable.SetTraceHandler(AValue);
 end;
 
+function TMCPClient.AddListener(const AListener: TMCPCallListener): string;
+var
+  LCall: TListenedCall;
+begin
+  FInFlightLock.Enter;
+  try
+    // Another one for each call: a progress that comes late is not taken for that of the next. A string, so it is
+    // not mistaken for a number the caller gave to a call of their own.
+    Inc(FLastToken);
+    Result := Format('%s-%d', [MCP_CLIENT_NAME, FLastToken]);
+
+    LCall.Token := Result;
+    LCall.ThreadId := TThread.CurrentThread.ThreadID;
+    LCall.Listener := AListener;
+    FListened.Add(LCall);
+  finally
+    FInFlightLock.Leave;
+  end;
+end;
+
+procedure TMCPClient.RemoveListener(const AToken: string);
+var
+  LIndex: Integer;
+begin
+  FInFlightLock.Enter;
+  try
+    for LIndex := FListened.Count - 1 downto 0 do
+      if FListened[LIndex].Token = AToken then
+      begin
+        FListened.Delete(LIndex);
+        Break;
+      end;
+  finally
+    FInFlightLock.Leave;
+  end;
+end;
+
+function TMCPClient.FindProgressListener(AToken: TJSONValue; out AListener: TMCPCallListener): Boolean;
+var
+  LCall: TListenedCall;
+begin
+  Result := False;
+  if not IsJSONString(AToken) then
+    Exit;
+
+  FInFlightLock.Enter;
+  try
+    for LCall in FListened do
+      if LCall.Token = AToken.Value then
+      begin
+        AListener := LCall.Listener;
+        Exit(Assigned(AListener.OnProgress));
+      end;
+  finally
+    FInFlightLock.Leave;
+  end;
+end;
+
+function TMCPClient.FindMessageListener(out AListener: TMCPCallListener): Boolean;
+var
+  LThreadId: TThreadID;
+  LCall: TListenedCall;
+  LEntry: TInFlightCall;
+  LIndex: Integer;
+begin
+  Result := False;
+
+  FInFlightLock.Enter;
+  try
+    if FListened.Count = 0 then
+      Exit;
+
+    if Assigned(FConnection) then
+    begin
+      // One stream for every call: with calls of two threads running there is no telling whose message it is
+      LThreadId := FListened.Last.ThreadId;
+      for LCall in FListened do
+        if LCall.ThreadId <> LThreadId then
+          Exit;
+      for LEntry in FInFlight do
+        if LEntry.ThreadId <> LThreadId then
+          Exit;
+    end
+    else
+      // The message is on the answer of its call, which is read by the thread that made it
+      LThreadId := TThread.CurrentThread.ThreadID;
+
+    // The last one: a call made by a handler runs inside another
+    for LIndex := FListened.Count - 1 downto 0 do
+      if FListened[LIndex].ThreadId = LThreadId then
+      begin
+        AListener := FListened[LIndex].Listener;
+        Exit(Assigned(AListener.OnMessage));
+      end;
+  finally
+    FInFlightLock.Leave;
+  end;
+end;
+
+class function TMCPClient.ParseProgress(AValue: TJSONValue): TProgressNotificationParams;
+var
+  LProgress, LTotal, LMessage, LMeta: TJSONValue;
+begin
+  // Nil when a required member is missing or of another type
+  if not (AValue is TJSONObject) then
+    Exit(nil);
+
+  LProgress := TJSONObject(AValue).GetValue('progress');
+  if not (LProgress is TJSONNumber) then
+    Exit(nil);
+
+  Result := TProgressNotificationParams.Create;
+  try
+    Result.SetProgressToken(TJSONObject(AValue).GetValue('progressToken'));
+    Result.Progress := TJSONNumber(LProgress).AsDouble;
+
+    LTotal := TJSONObject(AValue).GetValue('total');
+    if LTotal is TJSONNumber then
+      Result.Total := TJSONNumber(LTotal).AsDouble;
+
+    LMessage := TJSONObject(AValue).GetValue('message');
+    if IsJSONString(LMessage) then
+      Result.Message := LMessage.Value;
+
+    LMeta := TJSONObject(AValue).GetValue('_meta');
+    if LMeta is TJSONObject then
+      TNeon.JSONToObject(Result.NotificationMeta, TJSONObject(LMeta), MCPNeonConfig);
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+class function TMCPClient.ParseMessage(AValue: TJSONValue): TLoggingMessageNotificationParams;
+var
+  LLevelName, LLogger, LData, LMeta: TJSONValue;
+  LLevel: TMCPLogLevel;
+begin
+  // Nil when a required member is missing, or the level is not one of the protocol
+  if not (AValue is TJSONObject) then
+    Exit(nil);
+
+  LLevelName := TJSONObject(AValue).GetValue('level');
+  LData := TJSONObject(AValue).GetValue('data');
+  if not IsJSONString(LLevelName) or not Assigned(LData) or not MCPLogLevelFromName(LLevelName.Value, LLevel) then
+    Exit(nil);
+
+  Result := TLoggingMessageNotificationParams.Create;
+  try
+    Result.Level := LLevel;
+    Result.SetData(LData.Clone as TJSONValue);
+
+    LLogger := TJSONObject(AValue).GetValue('logger');
+    if IsJSONString(LLogger) then
+      Result.Logger := LLogger.Value;
+
+    LMeta := TJSONObject(AValue).GetValue('_meta');
+    if LMeta is TJSONObject then
+      TNeon.JSONToObject(Result.NotificationMeta, TJSONObject(LMeta), MCPNeonConfig);
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+function TMCPClient.NotifyListener(const ANotification: TJRPCNotification): Boolean;
+var
+  LListener: TMCPCallListener;
+  LProgress: TProgressNotificationParams;
+  LMessage: TLoggingMessageNotificationParams;
+begin
+  Result := False;
+
+  // The callbacks run outside the lock, which Cancel takes too
+  if ANotification.Method = MCP_NOTIFY_PROGRESS then
+  begin
+    LProgress := ParseProgress(ANotification.Params);
+    try
+      if Assigned(LProgress) and FindProgressListener(LProgress.ProgressToken, LListener) then
+      begin
+        LListener.OnProgress(LProgress);
+        Result := True;
+      end;
+    finally
+      LProgress.Free;
+    end;
+  end
+  else if (ANotification.Method = MCP_NOTIFY_MESSAGE) and FindMessageListener(LListener) then
+  begin
+    LMessage := ParseMessage(ANotification.Params);
+    if Assigned(LMessage) then
+    try
+      LListener.OnMessage(LMessage);
+      Result := True;
+    finally
+      LMessage.Free;
+    end;
+  end;
+end;
+
 procedure TMCPClient.ForwardNotification(const ANotification: TJRPCNotification);
 begin
+  if NotifyListener(ANotification) then
+    Exit;
+
   if Assigned(FOnNotification) then
     FOnNotification(ANotification);
 end;
@@ -1971,6 +2247,7 @@ begin
     LEntry.Ticket := FNextTicket;
     LEntry.Id := AId;
     LEntry.Call := ACall;
+    LEntry.ThreadId := TThread.CurrentThread.ThreadID;
     FInFlight.Add(LEntry);
     ATicket := LEntry.Ticket;
     Result := True;
@@ -2284,6 +2561,35 @@ begin
     Result := ParseCallToolResult(LValue);
   finally
     LValue.Free;
+  end;
+end;
+
+function TMCPClient.CallTool(AParams: TCallToolRequestParams; const AListener: TMCPCallListener): TCallToolResult;
+var
+  LToken: string;
+  LMeta: TRequestMetaObject;
+  LCallerToken: TJSONValue;
+begin
+  LMeta := AParams.RequestMeta;
+  LCallerToken := LMeta.ProgressToken;
+
+  LToken := AddListener(AListener);
+  try
+    if Assigned(AListener.OnProgress) then
+    begin
+      // Set aside, not freed: it is put back below
+      LMeta.ProgressToken := nil;
+      LMeta.SetProgressToken(LToken);
+    end;
+
+    Result := CallTool(AParams);
+  finally
+    RemoveListener(LToken);
+    if LMeta.ProgressToken <> LCallerToken then
+    begin
+      LMeta.ProgressToken.Free;
+      LMeta.ProgressToken := LCallerToken;
+    end;
   end;
 end;
 

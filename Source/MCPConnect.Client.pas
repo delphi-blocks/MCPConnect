@@ -561,20 +561,31 @@ type
     FNextTicket: Int64;
     FCancelGeneration: Integer;
 
-    function TrackCall(const AId: TJRPCID; const ACall: IJRPCCall; out AGeneration: Integer): Int64;
+    /// <summary>
+    ///   The number of Cancel calls so far. An operation reads it once, when it starts, and hands it to every request it
+    ///   sends: a Cancel that lands between two of them - two pages, two rounds - then stops the next one.
+    /// </summary>
+    function CancelGeneration: Integer;
+
+    /// <summary>
+    ///   False when Cancel has run since AGeneration: the call is not tracked then, and must not go on.
+    /// </summary>
+    function TrackCall(const AId: TJRPCID; const ACall: IJRPCCall; AGeneration: Integer; out ATicket: Int64): Boolean;
+
     procedure UntrackCall(ATicket: Int64);
     function CancelledSince(AGeneration: Integer): Boolean;
+    procedure CheckCancelled(AGeneration: Integer);
     function CreateCancelledNotification(const AId: TJRPCID; const AReason: string): TJRPCNotification;
 
     procedure InitState;
-    procedure ConnectModern;
-    procedure ConnectLegacy;
-    procedure ConnectAuto;
+    procedure ConnectModern(AGeneration: Integer);
+    procedure ConnectLegacy(AGeneration: Integer);
+    procedure ConnectAuto(AGeneration: Integer);
     function ShouldFallBack(E: Exception): Boolean;
     procedure AddServerOutput(E: Exception);
     procedure ResetProtocol;
     procedure ReadLegacyInitialize(AValue: TJSONObject);
-    function CallRaw(const AMethod: string; AParams: TJSONObject): TJSONValue;
+    function CallRaw(const AMethod: string; AParams: TJSONObject; AGeneration: Integer): TJSONValue;
     procedure NotifyRaw(const AMethod: string);
     procedure StripModernMeta(AValue: TJSONObject);
     function LegacyTransport: IMCPLegacyTransport;
@@ -588,15 +599,17 @@ type
     procedure PatchCapabilities(AValue: TJSONObject);
     function BuildCapabilitiesJSON: TJSONObject;
     function BuildRequest(const AMethod: string; AParams: TRequestMetaParams): TJRPCRequest;
-    function ExecuteRequest(ARequest: TJRPCRequest): TJSONValue;
+    function ExecuteRequest(ARequest: TJRPCRequest; AGeneration: Integer): TJSONValue;
+    function CallIn(AGeneration: Integer; const AMethod: string; AParams: TRequestMetaParams): TJSONValue;
+    function ExecuteIn<T>(AGeneration: Integer; const AMethod: string; AParams: TRequestMetaParams): T;
     procedure NotifyCancelled(const AId: TJRPCID; const AReason: string);
     function DeserializeResult<T>(AValue: TJSONValue): T;
-    function Discover: TDiscoverResult;
+    function Discover(AGeneration: Integer): TDiscoverResult;
     function TryNegotiateVersion(E: EJRPCRemoteError): Boolean;
     function ParseCallToolResult(AValue: TJSONObject): TCallToolResult;
     function ParseInputRequired(AValue: TJSONObject): TInputRequiredResult;
-    function ExecuteMrtr(const AMethod: string; AParams: TInputRequestParams): TJSONObject;
-    function Fulfill(AResult: TInputRequiredResult; out AResponses: TInputResponses): Boolean;
+    function ExecuteMrtr(AGeneration: Integer; const AMethod: string; AParams: TInputRequestParams): TJSONObject;
+    function Fulfill(AGeneration: Integer; AResult: TInputRequiredResult; out AResponses: TInputResponses): Boolean;
     class function ParseResourceContent(AValue: TJSONObject): TResourceContents; static;
     function ParseReadResourceResult(AValue: TJSONObject): TReadResourceResult;
     function ParseGetPromptResult(AValue: TJSONObject): TGetPromptResult;
@@ -606,7 +619,8 @@ type
     class function IsInputRequired(AValue: TJSONObject): Boolean; static;
     class procedure CheckCursor(const AMethod, ACursor: string; var ASeen: TArray<string>); static;
     function ToolHeadersTransport: IMCPToolHeadersTransport;
-    procedure EnsureToolHeaders;
+    procedure EnsureToolHeaders(AGeneration: Integer);
+    function FetchTools(AGeneration: Integer): TMCPTools;
     procedure SetOnTrace(const AValue: TMCPTraceHandler);
   public
     /// <summary>
@@ -647,18 +661,23 @@ type
     procedure Connect;
 
     /// <summary>
-    ///   Stops every call of this client still waiting for its answer. Each one raises
-    ///   EMCPClientCancelledError in its own thread. Callable from any thread, and returns at once.
+    ///   Stops every operation of this client in progress. Each one raises EMCPClientCancelledError in
+    ///   its own thread. Callable from any thread, and returns at once.
     /// </summary>
     /// <remarks>
     ///   Over stdio the server is told with notifications/cancelled, so it stops working on the
     ///   request. Over HTTP the answer stream is closed, which is how 2026-07-28 cancels; a legacy
     ///   session is also sent notifications/cancelled, from a thread of its own.
     ///
-    ///   A call whose answer has already arrived returns it. So does an HTTP call whose request
-    ///   had not left yet when Cancel ran, once the server answers. A handler running inside the
-    ///   call (OnElicitation waiting for the user, say) is not interrupted: the call stops once it
-    ///   returns. Subscriptions are closed through IMCPSubscription, not here.
+    ///   An operation is one call of a method of this class, however many requests it takes: the
+    ///   pages of a list, the rounds of an "input_required" answer, the attempts of Connect. A
+    ///   Cancel that lands between two of them stops it before the next one. An operation started
+    ///   after Cancel is not affected.
+    ///
+    ///   An operation whose last answer has already arrived returns it. So does one whose last HTTP
+    ///   request was just about to leave when Cancel ran, once the server answers. A handler running
+    ///   inside the call (OnElicitation waiting for the user, say) is not interrupted: the call stops
+    ///   once it returns. Subscriptions are closed through IMCPSubscription, not here.
     /// </remarks>
     procedure Cancel;
 
@@ -1272,13 +1291,13 @@ begin
     Result.AddPair('roots', TJSONObject.Create);
 end;
 
-function TMCPClient.Discover: TDiscoverResult;
+function TMCPClient.Discover(AGeneration: Integer): TDiscoverResult;
 var
   LParams: TRequestMetaParams;
 begin
   LParams := TRequestMetaParams.Create;
   try
-    Result := ExecuteAs<TDiscoverResult>('server/discover', LParams);
+    Result := ExecuteIn<TDiscoverResult>(AGeneration, 'server/discover', LParams);
   finally
     LParams.Free;
   end;
@@ -1309,21 +1328,25 @@ begin
 end;
 
 procedure TMCPClient.Connect;
+var
+  LGeneration: Integer;
 begin
+  LGeneration := CancelGeneration;
+
   // A second Connect starts over: the session of the first one is ended, and the transport goes
   // back to the 2026 headers until the handshake says otherwise.
   ResetProtocol;
   FInstructions := '';
 
   case FProtocol of
-    TMCPClientProtocol.Modern: ConnectModern;
-    TMCPClientProtocol.Legacy: ConnectLegacy;
+    TMCPClientProtocol.Modern: ConnectModern(LGeneration);
+    TMCPClientProtocol.Legacy: ConnectLegacy(LGeneration);
   else
-    ConnectAuto;
+    ConnectAuto(LGeneration);
   end;
 end;
 
-procedure TMCPClient.ConnectAuto;
+procedure TMCPClient.ConnectAuto(AGeneration: Integer);
 var
   LProbeError: Exception;
   LError: Exception;
@@ -1333,7 +1356,7 @@ begin
   FProbing := True;
   try
     try
-      ConnectModern;
+      ConnectModern(AGeneration);
     except
       on E: Exception do
       begin
@@ -1353,7 +1376,7 @@ begin
 
   try
     try
-      ConnectLegacy;
+      ConnectLegacy(AGeneration);
     except
       on E: EJRPCRemoteError do
       begin
@@ -1444,7 +1467,7 @@ begin
     Result := FProbeTimeout;
 end;
 
-function TMCPClient.CallRaw(const AMethod: string; AParams: TJSONObject): TJSONValue;
+function TMCPClient.CallRaw(const AMethod: string; AParams: TJSONObject; AGeneration: Integer): TJSONValue;
 var
   LRequest: TJRPCRequest;
 begin
@@ -1453,7 +1476,7 @@ begin
     LRequest.Method := AMethod;
     // The request owns the params from here
     LRequest.Params := AParams;
-    Result := ExecuteRequest(LRequest);
+    Result := ExecuteRequest(LRequest, AGeneration);
   finally
     LRequest.Free;
   end;
@@ -1476,7 +1499,7 @@ begin
   end;
 end;
 
-procedure TMCPClient.ConnectLegacy;
+procedure TMCPClient.ConnectLegacy(AGeneration: Integer);
 var
   LLegacy: IMCPLegacyTransport;
   LParams, LClientInfo: TJSONObject;
@@ -1506,7 +1529,7 @@ begin
       raise;
     end;
 
-    LValue := CallRaw('initialize', LParams);
+    LValue := CallRaw('initialize', LParams, AGeneration);
     try
       if not (LValue is TJSONObject) then
         raise EJRPCClientError.Create(SMCPClientResultNotObject);
@@ -1525,6 +1548,7 @@ begin
     if Assigned(LLegacy) then
       LLegacy.SetLegacyVersion(LVersion);
 
+    CheckCancelled(AGeneration);
     NotifyRaw('notifications/initialized');
   except
     // A half-made session is no session: end it and go back to the 2026 headers
@@ -1671,21 +1695,21 @@ begin
   end;
 end;
 
-procedure TMCPClient.ConnectModern;
+procedure TMCPClient.ConnectModern(AGeneration: Integer);
 var
   LResult: TDiscoverResult;
 begin
   FProtocolVersion := MCP_LATEST_PROTOCOL_VERSION;
 
   try
-    LResult := Discover;
+    LResult := Discover(AGeneration);
   except
     on E: EJRPCRemoteError do
     begin
       if not TryNegotiateVersion(E) then
         raise;
 
-      LResult := Discover;
+      LResult := Discover(AGeneration);
     end;
   end;
 
@@ -1707,6 +1731,11 @@ begin
 end;
 
 function TMCPClient.ListTools: TMCPTools;
+begin
+  Result := FetchTools(CancelGeneration);
+end;
+
+function TMCPClient.FetchTools(AGeneration: Integer): TMCPTools;
 var
   LParams: TPaginatedRequestParams;
   LResult: TListToolsResult;
@@ -1726,7 +1755,7 @@ begin
         if LCursor <> '' then
           LParams.Cursor := LCursor;
 
-        LResult := ExecuteAs<TListToolsResult>('tools/list', LParams);
+        LResult := ExecuteIn<TListToolsResult>(AGeneration, 'tools/list', LParams);
         try
           for LTool in LResult.Tools do
             Result.Add(LTool);
@@ -1790,7 +1819,7 @@ begin
     Supports(FJRPC.Transport, IMCPToolHeadersTransport, Result);
 end;
 
-procedure TMCPClient.EnsureToolHeaders;
+procedure TMCPClient.EnsureToolHeaders(AGeneration: Integer);
 var
   LHeaders: IMCPToolHeadersTransport;
 begin
@@ -1806,7 +1835,7 @@ begin
   // the matching Mcp-Param-* header, and the annotation is only in its
   // definition: list the tools once, which hands them to the transport.
   try
-    ListTools.Free;
+    FetchTools(AGeneration).Free;
   except
     // A cancel is for the whole call, not only this preliminary listing
     on EMCPClientCancelledError do
@@ -1819,27 +1848,27 @@ begin
   end;
 end;
 
-function TMCPClient.ExecuteRequest(ARequest: TJRPCRequest): TJSONValue;
+function TMCPClient.ExecuteRequest(ARequest: TJRPCRequest; AGeneration: Integer): TJSONValue;
 var
   LCall: IJRPCCall;
   LError: Exception;
   LResponse: TJRPCResponse;
   LTimeout: Cardinal;
   LTicket: Int64;
-  LGeneration: Integer;
 begin
   if not Assigned(FConnection) then
   begin
     // The id the JRPC client would give it, given now: Cancel may have to name the request
     if ARequest.Id.IsNull then
       ARequest.Id := TJRPCClient.NewId;
-    LTicket := TrackCall(ARequest.Id, nil, LGeneration);
+    if not TrackCall(ARequest.Id, nil, AGeneration, LTicket) then
+      raise EMCPClientCancelledError.Create(SMCPClientCancelled);
     try
       try
         Exit(FJRPC.ExecuteAsJSONValue(ARequest));
       except
         // What an aborted stream leaves behind - a read cut short, no reply - is the cancel
-        if CancelledSince(LGeneration) then
+        if CancelledSince(AGeneration) then
           raise EMCPClientCancelledError.Create(SMCPClientCancelled);
         raise;
       end;
@@ -1847,6 +1876,8 @@ begin
       UntrackCall(LTicket);
     end;
   end;
+
+  CheckCancelled(AGeneration);
 
   // TJRPCConnection.Call, with one step it cannot take: on a timeout the
   // server is told. Giving up locally only stops this side waiting - the
@@ -1861,7 +1892,14 @@ begin
     end;
   end;
 
-  LTicket := TrackCall(ARequest.Id, LCall, LGeneration);
+  if not TrackCall(ARequest.Id, LCall, AGeneration, LTicket) then
+  begin
+    // Cancel ran while the request was being sent, too early to find it in flight
+    LCall.Cancel;
+    NotifyCancelled(ARequest.Id, SMCPClientCancelled);
+    raise EMCPClientCancelledError.Create(SMCPClientCancelled);
+  end;
+
   try
     LTimeout := EffectiveTimeout;
     if LTimeout = 0 then
@@ -1880,7 +1918,7 @@ begin
   if Assigned(LError) then
   begin
     // Cancel completed the call with an error of the connection's own: the caller sees why
-    if CancelledSince(LGeneration) then
+    if CancelledSince(AGeneration) then
     begin
       LError.Free;
       raise EMCPClientCancelledError.Create(SMCPClientCancelled);
@@ -1908,20 +1946,34 @@ begin
     Result := TMCPNotification.Cancelled(StrToInt64(AId.AsString), AReason);
 end;
 
-function TMCPClient.TrackCall(const AId: TJRPCID; const ACall: IJRPCCall; out AGeneration: Integer): Int64;
-var
-  LEntry: TInFlightCall;
+function TMCPClient.CancelGeneration: Integer;
 begin
   FInFlightLock.Enter;
   try
+    Result := FCancelGeneration;
+  finally
+    FInFlightLock.Leave;
+  end;
+end;
+
+function TMCPClient.TrackCall(const AId: TJRPCID; const ACall: IJRPCCall; AGeneration: Integer; out ATicket: Int64): Boolean;
+var
+  LEntry: TInFlightCall;
+begin
+  ATicket := 0;
+  FInFlightLock.Enter;
+  try
+    // Under the same lock as Cancel: it either finds the call in the list or is seen here
+    if FCancelGeneration <> AGeneration then
+      Exit(False);
+
     Inc(FNextTicket);
     LEntry.Ticket := FNextTicket;
     LEntry.Id := AId;
     LEntry.Call := ACall;
     FInFlight.Add(LEntry);
-    // A Cancel from now on is one this call has to answer to
-    AGeneration := FCancelGeneration;
-    Result := LEntry.Ticket;
+    ATicket := LEntry.Ticket;
+    Result := True;
   finally
     FInFlightLock.Leave;
   end;
@@ -1952,6 +2004,12 @@ begin
   finally
     FInFlightLock.Leave;
   end;
+end;
+
+procedure TMCPClient.CheckCancelled(AGeneration: Integer);
+begin
+  if CancelledSince(AGeneration) then
+    raise EMCPClientCancelledError.Create(SMCPClientCancelled);
 end;
 
 procedure SendInBackground(const ATransport: IJRPCClientTransport; const AMessage: string);
@@ -2062,29 +2120,38 @@ begin
 end;
 
 function TMCPClient.Call(const AMethod: string; AParams: TRequestMetaParams): TJSONValue;
+begin
+  Result := CallIn(CancelGeneration, AMethod, AParams);
+end;
+
+function TMCPClient.CallIn(AGeneration: Integer; const AMethod: string; AParams: TRequestMetaParams): TJSONValue;
 var
   LRequest: TJRPCRequest;
 begin
   LRequest := BuildRequest(AMethod, AParams);
   try
-    Result := ExecuteRequest(LRequest);
+    Result := ExecuteRequest(LRequest, AGeneration);
   finally
     LRequest.Free;
   end;
 end;
 
 function TMCPClient.ExecuteAs<T>(const AMethod: string; AParams: TRequestMetaParams): T;
+begin
+  Result := ExecuteIn<T>(CancelGeneration, AMethod, AParams);
+end;
+
+function TMCPClient.ExecuteIn<T>(AGeneration: Integer; const AMethod: string; AParams: TRequestMetaParams): T;
 var
   LRequest: TJRPCRequest;
   LValue: TJSONValue;
   LTicket: Int64;
-  LGeneration: Integer;
 begin
   LRequest := BuildRequest(AMethod, AParams);
   try
     if Assigned(FConnection) then
     begin
-      LValue := ExecuteRequest(LRequest);
+      LValue := ExecuteRequest(LRequest, AGeneration);
       try
         Result := DeserializeResult<T>(LValue);
       finally
@@ -2095,13 +2162,13 @@ begin
     begin
       if LRequest.Id.IsNull then
         LRequest.Id := TJRPCClient.NewId;
-      LTicket := TrackCall(LRequest.Id, nil, LGeneration);
+      if not TrackCall(LRequest.Id, nil, AGeneration, LTicket) then
+        raise EMCPClientCancelledError.Create(SMCPClientCancelled);
       try
         try
           Result := FJRPC.ExecuteAs<T>(LRequest);
         except
-          if CancelledSince(LGeneration) then
-            raise EMCPClientCancelledError.Create(SMCPClientCancelled);
+          CheckCancelled(AGeneration);
           raise;
         end;
       finally
@@ -2134,7 +2201,7 @@ begin
   end;
 end;
 
-function TMCPClient.ExecuteMrtr(const AMethod: string; AParams: TInputRequestParams): TJSONObject;
+function TMCPClient.ExecuteMrtr(AGeneration: Integer; const AMethod: string; AParams: TInputRequestParams): TJSONObject;
 var
   LValue: TJSONValue;
   LInput: TInputRequiredResult;
@@ -2157,7 +2224,7 @@ begin
   try
     while True do
     begin
-      LValue := Call(AMethod, AParams);
+      LValue := CallIn(AGeneration, AMethod, AParams);
       try
         if not (LValue is TJSONObject) then
           raise EJRPCClientError.Create(SMCPClientResultNotObject);
@@ -2177,7 +2244,7 @@ begin
 
         LInput := ParseInputRequired(TJSONObject(LValue));
         try
-          if not Fulfill(LInput, LAnswers) then
+          if not Fulfill(AGeneration, LInput, LAnswers) then
             // Nobody configured for this kind: the interim result is kept
             // whole so the caller can continue by hand or report precisely.
             raise EMCPClientInputRequiredError.Create(
@@ -2207,10 +2274,12 @@ end;
 function TMCPClient.CallTool(AParams: TCallToolRequestParams): TCallToolResult;
 var
   LValue: TJSONObject;
+  LGeneration: Integer;
 begin
-  EnsureToolHeaders;
+  LGeneration := CancelGeneration;
+  EnsureToolHeaders(LGeneration);
 
-  LValue := ExecuteMrtr('tools/call', AParams);
+  LValue := ExecuteMrtr(LGeneration, 'tools/call', AParams);
   try
     Result := ParseCallToolResult(LValue);
   finally
@@ -2225,7 +2294,9 @@ var
   LResource: TMCPResource;
   LCursor: string;
   LSeen: TArray<string>;
+  LGeneration: Integer;
 begin
+  LGeneration := CancelGeneration;
   Result := TMCPResources.Create(True);
   try
     LCursor := '';
@@ -2236,7 +2307,7 @@ begin
         if LCursor <> '' then
           LParams.Cursor := LCursor;
 
-        LPage := ExecuteAs<TListResourcesResult>('resources/list', LParams);
+        LPage := ExecuteIn<TListResourcesResult>(LGeneration, 'resources/list', LParams);
         try
           // The page gives its items up to the caller's list.
           LPage.Resources.OwnsObjects := False;
@@ -2271,7 +2342,9 @@ var
   LTemplate: TMCPResourceTemplate;
   LCursor: string;
   LSeen: TArray<string>;
+  LGeneration: Integer;
 begin
+  LGeneration := CancelGeneration;
   Result := TMCPTemplates.Create(True);
   try
     LCursor := '';
@@ -2282,8 +2355,7 @@ begin
         if LCursor <> '' then
           LParams.Cursor := LCursor;
 
-        LPage := ExecuteAs<TListResourceTemplatesResult>(
-          'resources/templates/list', LParams);
+        LPage := ExecuteIn<TListResourceTemplatesResult>(LGeneration, 'resources/templates/list', LParams);
         try
           LPage.ResourceTemplates.OwnsObjects := False;
           for LTemplate in LPage.ResourceTemplates do
@@ -2319,7 +2391,7 @@ begin
   try
     LParams.Uri := AUri;
 
-    LValue := ExecuteMrtr('resources/read', LParams);
+    LValue := ExecuteMrtr(CancelGeneration, 'resources/read', LParams);
     try
       Result := ParseReadResourceResult(LValue);
     finally
@@ -2337,7 +2409,9 @@ var
   LPrompt: TMCPPrompt;
   LCursor: string;
   LSeen: TArray<string>;
+  LGeneration: Integer;
 begin
+  LGeneration := CancelGeneration;
   Result := TMCPPrompts.Create(True);
   try
     LCursor := '';
@@ -2348,7 +2422,7 @@ begin
         if LCursor <> '' then
           LParams.Cursor := LCursor;
 
-        LPage := ExecuteAs<TListPromptsResult>('prompts/list', LParams);
+        LPage := ExecuteIn<TListPromptsResult>(LGeneration, 'prompts/list', LParams);
         try
           LPage.Prompts.OwnsObjects := False;
           for LPrompt in LPage.Prompts do
@@ -2399,7 +2473,7 @@ function TMCPClient.GetPrompt(AParams: TGetPromptRequestParams): TGetPromptResul
 var
   LValue: TJSONObject;
 begin
-  LValue := ExecuteMrtr('prompts/get', AParams);
+  LValue := ExecuteMrtr(CancelGeneration, 'prompts/get', AParams);
   try
     Result := ParseGetPromptResult(LValue);
   finally
@@ -2584,7 +2658,7 @@ begin
   end;
 end;
 
-function TMCPClient.Fulfill(AResult: TInputRequiredResult; out AResponses: TInputResponses): Boolean;
+function TMCPClient.Fulfill(AGeneration: Integer; AResult: TInputRequiredResult; out AResponses: TInputResponses): Boolean;
 var
   LPair: TPair<string, TInputRequest>;
   LRequest: TInputRequest;
@@ -2597,6 +2671,9 @@ begin
   try
     for LPair in AResult.InputRequests do
     begin
+      // Nobody should be asked the next question of a call they have just cancelled
+      CheckCancelled(AGeneration);
+
       LRequest := LPair.Value;
       if not LRequest.Resolve then
         raise EJRPCClientError.CreateFmt(SMCPClientUnknownInputRequest, [LPair.Key]);

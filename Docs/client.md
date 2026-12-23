@@ -524,7 +524,7 @@ end;
 
 When a stdio call times out the client does more than stop waiting: it sends `notifications/cancelled` for the request, so the server stops working on an answer nobody will read, then raises `EJRPCClientError`.
 
-`Cancel` stops every call of the client still waiting for its answer, from any thread, and returns at once; each of those calls raises `EMCPClientCancelledError` (an `EJRPCClientError`) in its own thread:
+`Cancel` stops every operation of the client in progress, from any thread, and returns at once; each of them raises `EMCPClientCancelledError` (an `EJRPCClientError`) in its own thread:
 
 ```pascal
 // A "Stop" button, while a worker thread is inside LClient.CallTool(...)
@@ -537,7 +537,8 @@ end;
 - **stdio**: the call is completed at once and the server gets `notifications/cancelled`, so the tool stops working. The connection stays usable, other calls included.
 - **HTTP (2026-07-28)**: the answer stream is closed, which is how this revision cancels; a server sees the disconnect at its next write. No notification is sent: a stateless server could not tie it to the request.
 - **HTTP, legacy session**: the stream is closed and `notifications/cancelled` is also sent inside the session, from a thread of its own.
-- A call whose answer already arrived returns it, and so does an HTTP call whose request had not left yet when `Cancel` ran. A handler running inside the call (`OnElicitation` waiting for the user) is not interrupted: the call stops once it returns. A call started after `Cancel` is not affected. Subscriptions are closed through `IMCPSubscription.Close`.
+- An operation is one call of a client method, however many requests it takes: the pages of a list, the rounds of an `input_required` answer, the attempts of `Connect`. A `Cancel` that lands between two of them stops it before the next one.
+- An operation whose last answer already arrived returns it, and so does one whose last HTTP request was just about to leave when `Cancel` ran. A handler running inside the call (`OnElicitation` waiting for the user) is not interrupted: the call stops once it returns. A call started after `Cancel` is not affected. Subscriptions are closed through `IMCPSubscription.Close`.
 
 ## Errors
 

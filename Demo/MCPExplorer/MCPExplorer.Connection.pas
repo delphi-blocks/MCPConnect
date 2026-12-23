@@ -212,8 +212,9 @@ type
     ///   Stops an Open, a Load or a call in progress, which raises EMCPClientCancelledError. Any thread.
     /// </summary>
     /// <remarks>
-    ///   Safe to repeat, and worth repeating until the work ends: TMCPClient.Cancel stops the calls
-    ///   already waiting for an answer, so one that was just about to be sent escapes it.
+    ///   TMCPClient.Cancel stops a whole operation, pages and rounds included. Still worth repeating until
+    ///   the work ends, for what it cannot see: work that has not reached the client yet, the step from one
+    ///   list to the next, and an HTTP request that is just leaving.
     /// </remarks>
     procedure Cancel;
 

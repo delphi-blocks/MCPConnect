@@ -147,7 +147,8 @@ uses
   System.NetEncoding,
   System.Diagnostics,
   Logify,
-  MCPConnect.Content.Writers;
+  MCPConnect.Content.Writers,
+  MCPConnect.MCP.UriTemplate;
 
 function TMCPInvoker.GetArgumentsNeonConfig: INeonConfiguration;
 begin
@@ -478,7 +479,7 @@ var
   LResText: TTextResourceContents absolute LContent;
   LResBlob: TBlobResourceContents absolute LContent;
 begin
-  LMime := FResource.MimeType;
+  LMime := FResource.MimeType.GetValueOrDefault;
   LEncoding := TMimeEncoding.Plain;
 
   if not LMime.IsEmpty then
@@ -593,26 +594,34 @@ function TMCPTemplateInvoker.BuildTemplateParams(const AUri: string;
 var
   LParam: TRttiParameter;
   LParamName, LParamUri: string;
+  LNames: TArray<string>;
+  LValues: TDictionary<string, string>;
 begin
   Result := [];
 
-  var router := TRouteMatcher.Create;
+  LValues := TDictionary<string, string>.Create;
   try
-    if not router.Match(FTemplate.UriTemplate, AUri) then
+    if not TMCPUriTemplate.Match(FTemplate.UriTemplate, AUri, LValues) then
       raise EMCPException.Create(SMCPUriNotCompatibleWithTemplate);
 
-    if router.Params.Count <> Length(AParams) then
+    LNames := TMCPUriTemplate.Names(FTemplate.UriTemplate);
+    if Length(LNames) <> Length(AParams) then
       raise EMCPException.Create(SMCPParamsCountMismatch);
 
     for LParam in AParams do
     begin
       LParamName := GetParamName(LParam);
-      if router.Params.TryGetValue(LParamName, LParamUri) then
-        Result := Result + [LParamUri];
+      if not MatchStr(LParamName, LNames) then
+        raise EMCPException.CreateFmt(STemplateParamNameNotInUriFmt, [LParamName]);
+
+      // One of the template that the URI leaves out, as "lang" of "{?lang}", is an empty string
+      if not LValues.TryGetValue(LParamName, LParamUri) then
+        LParamUri := '';
+      Result := Result + [LParamUri];
     end;
 
   finally
-    router.Free;
+    LValues.Free;
   end;
 end;
 
@@ -680,7 +689,7 @@ var
   LResText: TTextResourceContents absolute LContent;
   LResBlob: TBlobResourceContents absolute LContent;
 begin
-  LMime := FTemplate.MimeType;
+  LMime := FTemplate.MimeType.GetValueOrDefault;
   LEncoding := TMimeEncoding.Plain;
 
   if not LMime.IsEmpty then

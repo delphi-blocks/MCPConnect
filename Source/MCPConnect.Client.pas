@@ -587,6 +587,11 @@ type
       Id: TJRPCID;
       Call: IJRPCCall;
       ThreadId: TThreadID;
+
+      /// <summary>
+      ///   Whether the server may be told that the request is cancelled.
+      /// </summary>
+      Cancellable: Boolean;
     end;
 
     /// <summary>
@@ -626,7 +631,7 @@ type
     /// <summary>
     ///   False when Cancel has run since AGeneration: the call is not tracked then, and must not go on.
     /// </summary>
-    function TrackCall(const AId: TJRPCID; const ACall: IJRPCCall; AGeneration: Integer; out ATicket: Int64): Boolean;
+    function TrackCall(ARequest: TJRPCRequest; const ACall: IJRPCCall; AGeneration: Integer; out ATicket: Int64): Boolean;
 
     procedure UntrackCall(ATicket: Int64);
     function CancelledSince(AGeneration: Integer): Boolean;
@@ -659,6 +664,12 @@ type
     function CallIn(AGeneration: Integer; const AMethod: string; AParams: TRequestMetaParams): TJSONValue;
     function ExecuteIn<T>(AGeneration: Integer; const AMethod: string; AParams: TRequestMetaParams): T;
     procedure NotifyCancelled(const AId: TJRPCID; const AReason: string);
+
+    /// <summary>
+    ///   False for "initialize", which the older revisions forbid a client to cancel: this side stops waiting for it, and
+    ///   the server is not told.
+    /// </summary>
+    class function IsCancellable(ARequest: TJRPCRequest): Boolean; static;
     function DeserializeResult<T>(AValue: TJSONValue): T;
     function Discover(AGeneration: Integer): TDiscoverResult;
     function TryNegotiateVersion(E: EJRPCRemoteError): Boolean;
@@ -723,7 +734,8 @@ type
     /// <remarks>
     ///   Over stdio the server is told with notifications/cancelled, so it stops working on the
     ///   request. Over HTTP the answer stream is closed, which is how 2026-07-28 cancels; a legacy
-    ///   session is also sent notifications/cancelled, from a thread of its own.
+    ///   session is also sent notifications/cancelled, from a thread of its own. The "initialize" of
+    ///   a legacy session is the exception: a client may not cancel it, so the server is not told.
     ///
     ///   An operation is one call of a method of this class, however many requests it takes: the
     ///   pages of a list, the rounds of an "input_required" answer, the attempts of Connect. A
@@ -916,7 +928,8 @@ type
     /// <remarks>
     ///   A call that times out is cancelled on the server too: the client
     ///   sends "notifications/cancelled" for it, which a stdio server routes
-    ///   to the running request, before raising EJRPCClientError.
+    ///   to the running request, before raising EJRPCClientError. Not for the
+    ///   "initialize" of a legacy session, which a client may not cancel.
     /// </remarks>
     property CallTimeout: Cardinal read FCallTimeout write FCallTimeout;
 
@@ -2137,7 +2150,7 @@ begin
     // The id the JRPC client would give it, given now: Cancel may have to name the request
     if ARequest.Id.IsNull then
       ARequest.Id := TJRPCClient.NewId;
-    if not TrackCall(ARequest.Id, nil, AGeneration, LTicket) then
+    if not TrackCall(ARequest, nil, AGeneration, LTicket) then
       raise EMCPClientCancelledError.Create(SMCPClientCancelled);
     try
       try
@@ -2168,11 +2181,12 @@ begin
     end;
   end;
 
-  if not TrackCall(ARequest.Id, LCall, AGeneration, LTicket) then
+  if not TrackCall(ARequest, LCall, AGeneration, LTicket) then
   begin
     // Cancel ran while the request was being sent, too early to find it in flight
     LCall.Cancel;
-    NotifyCancelled(ARequest.Id, SMCPClientCancelled);
+    if IsCancellable(ARequest) then
+      NotifyCancelled(ARequest.Id, SMCPClientCancelled);
     raise EMCPClientCancelledError.Create(SMCPClientCancelled);
   end;
 
@@ -2183,7 +2197,8 @@ begin
     else if not LCall.Wait(LTimeout) then
     begin
       LCall.Cancel;
-      NotifyCancelled(ARequest.Id, Format(SMCPClientCallTimedOut, [LTimeout]));
+      if IsCancellable(ARequest) then
+        NotifyCancelled(ARequest.Id, Format(SMCPClientCallTimedOut, [LTimeout]));
       raise EJRPCClientError.CreateFmt(SJRPCConnectionTimeout, [LTimeout]);
     end;
   finally
@@ -2232,7 +2247,12 @@ begin
   end;
 end;
 
-function TMCPClient.TrackCall(const AId: TJRPCID; const ACall: IJRPCCall; AGeneration: Integer; out ATicket: Int64): Boolean;
+class function TMCPClient.IsCancellable(ARequest: TJRPCRequest): Boolean;
+begin
+  Result := ARequest.Method <> 'initialize';
+end;
+
+function TMCPClient.TrackCall(ARequest: TJRPCRequest; const ACall: IJRPCCall; AGeneration: Integer; out ATicket: Int64): Boolean;
 var
   LEntry: TInFlightCall;
 begin
@@ -2245,7 +2265,8 @@ begin
 
     Inc(FNextTicket);
     LEntry.Ticket := FNextTicket;
-    LEntry.Id := AId;
+    LEntry.Id := ARequest.Id;
+    LEntry.Cancellable := IsCancellable(ARequest);
     LEntry.Call := ACall;
     LEntry.ThreadId := TThread.CurrentThread.ThreadID;
     FInFlight.Add(LEntry);
@@ -2327,7 +2348,8 @@ begin
     begin
       // The waiting thread wakes with the call completed; the server stops working on it
       LEntry.Call.Cancel;
-      NotifyCancelled(LEntry.Id, SMCPClientCancelled);
+      if LEntry.Cancellable then
+        NotifyCancelled(LEntry.Id, SMCPClientCancelled);
     end
     else
       LHTTP := True;
@@ -2343,7 +2365,7 @@ begin
   // A pre-2026 server ties notifications/cancelled to the request through the session
   if FLegacy and Supports(FJRPC.Transport, IJRPCClientTransport, LTransport) then
     for LEntry in LCalls do
-      if not Assigned(LEntry.Call) then
+      if not Assigned(LEntry.Call) and LEntry.Cancellable then
       begin
         LNotification := CreateCancelledNotification(LEntry.Id, SMCPClientCancelled);
         try
@@ -2439,7 +2461,7 @@ begin
     begin
       if LRequest.Id.IsNull then
         LRequest.Id := TJRPCClient.NewId;
-      if not TrackCall(LRequest.Id, nil, AGeneration, LTicket) then
+      if not TrackCall(LRequest, nil, AGeneration, LTicket) then
         raise EMCPClientCancelledError.Create(SMCPClientCancelled);
       try
         try

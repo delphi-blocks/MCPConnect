@@ -21,7 +21,9 @@ unit MCPConnect.Tests.MCP.ToolCall;
     that a client following the schema actually gets its values through;
   * array results must be returned as JSON text content, not as an embedded
     blob (MCP blobs are base64 data); with the "structured" tag the array is
-    also the structuredContent.
+    also the structuredContent;
+  * a JSON-RPC error raised by the tool is its answer and goes out as it is,
+    unless it comes from a client the tool uses.
 }
 
 interface
@@ -37,10 +39,19 @@ uses
   MCPConnect.MCP.Attributes,
   MCPConnect.MCP.Server.Api,
   MCPConnect.MCP.Types.Base,
+  MCPConnect.MCP.Types.Errors,
   MCPConnect.MCP.Types.Tool,
   MCPConnect.MCP.Types.Tools;
 
 type
+  /// <summary>
+  ///   An error a tool raises on purpose, with data of its own.
+  /// </summary>
+  EToolCallRefused = class(EJRPCInvalidParamsError)
+  public
+    function CreateErrorData: TJSONObject; override;
+  end;
+
   TToolCallPoint = record
     X: Double;
     Y: Double;
@@ -72,6 +83,9 @@ type
 
     [McpTool('structured_numbers', 'A structured array result', 'structured')]
     function StructuredNumbers: TArray<Integer>;
+
+    [McpTool('raises', 'Raises the error it is asked for')]
+    function Raises([McpParam('error', 'Which one')] const AError: string): string;
   end;
 
   [TestFixture]
@@ -85,6 +99,11 @@ type
 
     function CallTool(const AName, AArgumentsJSON: string): TCallToolResult;
     function CallToolText(const AName, AArgumentsJSON: string): string;
+
+    /// <summary>
+    ///   What comes out of the call when the tool raises AError: the class, the code, the message and the data.
+    /// </summary>
+    function ErrorOf(const AError: string): string;
   public
     [Setup]
     procedure Setup;
@@ -103,11 +122,47 @@ type
     procedure TestArrayResult_IsJSONTextContent;
     [Test]
     procedure TestStructuredArrayResult_IsTextAndStructuredContent;
+
+    [Test]
+    procedure TestErrorOfTheTool_KeepsItsCodeAndData;
+    [Test]
+    procedure TestErrorOfTheProtocol_KeepsItsCode;
+    [Test]
+    procedure TestCancellation_IsNotAnError;
+    [Test]
+    procedure TestErrorOfAnotherServer_IsNotOfThisOne;
+    [Test]
+    procedure TestErrorOfAClient_IsWrapped;
+    [Test]
+    procedure TestOtherException_IsWrapped;
   end;
 
 implementation
 
+{ EToolCallRefused }
+
+function EToolCallRefused.CreateErrorData: TJSONObject;
+begin
+  Result := TJSONObject.Create;
+  Result.AddPair('why', 'closed');
+end;
+
 { TToolCallService }
+
+function TToolCallService.Raises(const AError: string): string;
+begin
+  if AError = 'refused' then
+    raise EToolCallRefused.Create('Not today');
+  if AError = 'capability' then
+    raise EMCPMissingRequiredClientCapabilityError.CreateForCapabilities([TMCPClientCapability.Sampling]);
+  if AError = 'cancelled' then
+    raise EMCPRequestCancelled.Create('Enough');
+  if AError = 'remote' then
+    raise EJRPCRemoteError.Create(-32022, 'Unsupported version', nil);
+  if AError = 'client' then
+    raise EJRPCClientError.Create('No answer');
+  raise EArgumentException.Create('Not good');
+end;
 
 function TToolCallService.PointSum(const APoint: TToolCallPoint): Double;
 begin
@@ -201,6 +256,59 @@ begin
   finally
     LResult.Free;
   end;
+end;
+
+function TMCPToolCallTest.ErrorOf(const AError: string): string;
+var
+  LData: TJSONObject;
+begin
+  Result := 'no error';
+  try
+    CallTool('raises', Format('{"error":"%s"}', [AError])).Free;
+  except
+    on E: EJRPCException do
+    begin
+      Result := Format('%s %d %s', [E.ClassName, E.Code, E.Message]);
+      LData := E.CreateErrorData;
+      if Assigned(LData) then
+        Result := Result + ' ' + LData.ToJSON;
+      LData.Free;
+    end;
+  end;
+end;
+
+procedure TMCPToolCallTest.TestErrorOfTheTool_KeepsItsCodeAndData;
+begin
+  Assert.AreEqual('EToolCallRefused -32602 Not today {"why":"closed"}', ErrorOf('refused'));
+end;
+
+procedure TMCPToolCallTest.TestErrorOfTheProtocol_KeepsItsCode;
+begin
+  // The data tells the client what it has to declare: wrapped, it would be lost
+  Assert.StartsWith('EMCPMissingRequiredClientCapabilityError -32021 ', ErrorOf('capability'));
+  Assert.Contains(ErrorOf('capability'), '{"requiredCapabilities":{"sampling":');
+end;
+
+procedure TMCPToolCallTest.TestCancellation_IsNotAnError;
+begin
+  Assert.StartsWith('EMCPRequestCancelled ', ErrorOf('cancelled'));
+end;
+
+procedure TMCPToolCallTest.TestErrorOfAnotherServer_IsNotOfThisOne;
+begin
+  // -32022 would have the caller negotiate the version again, with a server that has nothing to do with it
+  Assert.AreEqual('EJRPCException -32603 ' + Format(SMCPToolCallError, ['EJRPCRemoteError', 'Unsupported version']),
+    ErrorOf('remote'));
+end;
+
+procedure TMCPToolCallTest.TestErrorOfAClient_IsWrapped;
+begin
+  Assert.AreEqual('EJRPCException -32603 ' + Format(SMCPToolCallError, ['EJRPCClientError', 'No answer']), ErrorOf('client'));
+end;
+
+procedure TMCPToolCallTest.TestOtherException_IsWrapped;
+begin
+  Assert.AreEqual('EJRPCException -32603 ' + Format(SMCPToolCallError, ['EArgumentException', 'Not good']), ErrorOf('other'));
 end;
 
 procedure TMCPToolCallTest.TestRecordArgument_CamelCaseKeys_AreBound;

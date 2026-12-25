@@ -124,6 +124,8 @@ type
     function WaitUntil(const ACondition: TFunc<Boolean>; ATimeout: Cardinal): Boolean;
     function ToolText(AClient: TMCPClient; const AName: string): string;
     procedure CancelWhenRunning(AClient: TMCPClient; ACall: TBackgroundCall);
+    function LegacyClient(out ASilent: TSilentTransport): TMCPClient;
+    procedure CheckOnlyInitialize(ASilent: TSilentTransport);
   public
     [Test]
     procedure TestStdioCancelReachesTheServer;
@@ -139,6 +141,12 @@ type
     procedure TestLegacyHttpCancelTellsTheSession;
     [Test]
     procedure TestStdioCancelWhileSending;
+    [Test]
+    procedure TestStdioCancelOfInitializeIsNotSent;
+    [Test]
+    procedure TestStdioCancelWhileSendingInitialize;
+    [Test]
+    procedure TestStdioTimeoutOfInitializeIsNotSent;
   end;
 
   /// <summary>
@@ -602,6 +610,91 @@ begin
   end;
 end;
 
+function TMCPClientCancelTest.LegacyClient(out ASilent: TSilentTransport): TMCPClient;
+var
+  LTransport: IJRPCMessageTransport;
+begin
+  ASilent := TSilentTransport.Create;
+  LTransport := ASilent;
+  Result := TMCPClient.Create(LTransport);
+  Result.Protocol := TMCPClientProtocol.Legacy;
+  // A cancel that is missed ends here, with an error of another class
+  Result.CallTimeout := 8000;
+end;
+
+procedure TMCPClientCancelTest.CheckOnlyInitialize(ASilent: TSilentTransport);
+begin
+  Assert.IsTrue(ASilent.WasSent('initialize'), 'initialize was not sent');
+  Assert.IsFalse(ASilent.WasSent('notifications/cancelled'), 'initialize must not be cancelled');
+end;
+
+procedure TMCPClientCancelTest.TestStdioCancelOfInitializeIsNotSent;
+var
+  LSilent: TSilentTransport;
+  LClient: TMCPClient;
+  LCall: TBackgroundCall;
+begin
+  LClient := LegacyClient(LSilent);
+  try
+    LCall := TBackgroundCall.Create(
+      procedure
+      begin
+        LClient.Connect;
+      end);
+    try
+      CancelWhenRunning(LClient, LCall);
+    finally
+      LCall.Free;
+    end;
+    CheckOnlyInitialize(LSilent);
+  finally
+    LClient.Free;
+  end;
+end;
+
+procedure TMCPClientCancelTest.TestStdioCancelWhileSendingInitialize;
+var
+  LSilent: TSilentTransport;
+  LClient: TMCPClient;
+begin
+  LClient := LegacyClient(LSilent);
+  try
+    LSilent.OnSend :=
+      procedure
+      begin
+        LClient.Cancel;
+      end;
+
+    Assert.WillRaise(
+      procedure
+      begin
+        LClient.Connect;
+      end, EMCPClientCancelledError);
+    CheckOnlyInitialize(LSilent);
+  finally
+    LClient.Free;
+  end;
+end;
+
+procedure TMCPClientCancelTest.TestStdioTimeoutOfInitializeIsNotSent;
+var
+  LSilent: TSilentTransport;
+  LClient: TMCPClient;
+begin
+  LClient := LegacyClient(LSilent);
+  try
+    LClient.CallTimeout := 200;
+    Assert.WillRaise(
+      procedure
+      begin
+        LClient.Connect;
+      end, EJRPCClientError);
+    CheckOnlyInitialize(LSilent);
+  finally
+    LClient.Free;
+  end;
+end;
+
 { TMCPClientCancelOperationTest }
 
 const
@@ -802,6 +895,10 @@ begin
       FClient.Connect;
     end, 'initialize');
   Assert.IsFalse(FClient.IsLegacy, 'the cancelled handshake left a session behind');
+
+  // A notification would come from a thread of its own, maybe later than the check above
+  Sleep(200);
+  Assert.AreEqual('initialize', FTransport.Methods, 'initialize must not be cancelled');
 end;
 
 initialization

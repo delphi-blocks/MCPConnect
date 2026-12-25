@@ -763,7 +763,11 @@ type
     /// <summary>
     ///   Present if the server supports sending log messages to the client.
     /// </summary>
-    [NeonInclude(IncludeIf.NotEmpty)] Logging: TJSONObject;
+    /// <remarks>
+    ///   Left nil until EnableLogging is called, as Completions is and for the
+    ///   same reason.
+    /// </remarks>
+    [NeonInclude(IncludeIf.NotNull)] Logging: TJSONObject;
 
     /// <summary>
     ///   Present if the server offers any prompt templates.
@@ -788,6 +792,12 @@ type
     ///   Declares support for argument autocompletion (completion/complete).
     /// </summary>
     procedure EnableCompletions;
+
+    /// <summary>
+    ///   Declares that tools may send log messages (TMCPLog), which the
+    ///   specification requires of a server that does.
+    /// </summary>
+    procedure EnableLogging;
 
     /// <summary>
     ///   Advertises an extension in the capabilities map, replacing the settings
@@ -1712,13 +1722,18 @@ constructor TServerCapabilities.Create;
 begin
   &Experimental := TJSONObject.Create;
   Extensions := TJSONObject.Create;
-  Logging := TJSONObject.Create;
 end;
 
 procedure TServerCapabilities.EnableCompletions;
 begin
   if not Assigned(Completions) then
     Completions := TJSONObject.Create;
+end;
+
+procedure TServerCapabilities.EnableLogging;
+begin
+  if not Assigned(Logging) then
+    Logging := TJSONObject.Create;
 end;
 
 procedure TServerCapabilities.AddExtension(const AName: string; const ASettings: TJSONObject);

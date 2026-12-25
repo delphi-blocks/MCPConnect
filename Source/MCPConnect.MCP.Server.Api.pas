@@ -622,12 +622,17 @@ begin
         try
           Result := LInvoker.Invoke(AParams);
         except
-          // A cancellation is not a tool failure: it is answered with nothing,
-          // and the transport has to see it as it is to know that
-          on E: EMCPRequestCancelled do
-            raise;
           on E: Exception do
           begin
+            // A JSON-RPC error the tool raised is its answer, and keeps its
+            // code and its data. A cancellation is one of them: it is answered
+            // with nothing, and the transport has to see it as it is to know
+            // that. Not so the errors of a client the tool uses: they are about
+            // another server, and a code such as UnsupportedProtocolVersion
+            // would have the caller negotiate again with this one
+            if (E is EJRPCException) and not (E is EJRPCRemoteError) and not (E is EJRPCClientError) then
+              raise;
+
             raise EJRPCException.CreateFmt(SMCPToolCallError, [E.ClassName, E.Message]);
           end;
         end;

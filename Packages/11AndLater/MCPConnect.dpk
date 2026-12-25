@@ -95,6 +95,7 @@ contains
   MCPConnect.MCP.Types.Subscriptions in '..\..\Source\MCPConnect.MCP.Types.Subscriptions.pas',
   MCPConnect.MCP.Types.Tool in '..\..\Source\MCPConnect.MCP.Types.Tool.pas',
   MCPConnect.MCP.Types.Tools in '..\..\Source\MCPConnect.MCP.Types.Tools.pas',
+  MCPConnect.MCP.UriTemplate in '..\..\Source\MCPConnect.MCP.UriTemplate.pas',
   MCPConnect.Metrics in '..\..\Source\MCPConnect.Metrics.pas',
   MCPConnect.Metrics.Exporters in '..\..\Source\MCPConnect.Metrics.Exporters.pas',
   MCPConnect.Metrics.Exporters.Files in '..\..\Source\MCPConnect.Metrics.Exporters.Files.pas',

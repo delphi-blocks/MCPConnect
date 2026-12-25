@@ -153,6 +153,7 @@
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Types.Resources.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Types.Subscriptions.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Types.Tools.pas"/>
+        <DCCReference Include="..\..\Source\MCPConnect.MCP.UriTemplate.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Types.Mrtr.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Types.Base.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.MCP.Types.Completion.pas"/>

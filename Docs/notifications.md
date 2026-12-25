@@ -34,6 +34,17 @@ Over Streamable HTTP these travel as SSE events in the body of the `POST` that t
 and only when that request's `Accept` includes `text/event-stream`. A client that asked for a
 JSON document gets the reply and nothing else. On stdio they are JSON lines on stdout.
 
+The specification requires a server that logs to declare the `logging` capability. It is not
+inferred, so such a server sets its capabilities itself, all of them:
+
+```pascal
+.Server
+  .SetCapabilities([TMCPCapability.Tools, TMCPCapability.Logging])
+```
+
+A client of the older revisions does not see it: there it would promise `logging/setLevel`, which
+MCPConnect does not answer.
+
 These notifications belong to their request. They **never** travel on a subscription stream.
 
 ## Subscriptions

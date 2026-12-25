@@ -43,6 +43,13 @@ type
     function NoParams: string;
   end;
 
+  // A tool with a name and nothing else.
+  TBareToolClass = class
+  public
+    [McpTool('bare_tool', '')]
+    function Bare: string;
+  end;
+
   TManualPerson = record
     Name: string;
     Age: Integer;
@@ -119,6 +126,10 @@ type
     procedure TestRegisterTool_NoParamsMethodProducesEmptySchema;
     [Test]
     procedure TestRegisterTool_TagsApplyCategoryAndAnnotations;
+    [Test]
+    procedure TestRegisterTool_TitleTagIsTheTitle;
+    [Test]
+    procedure TestRegisterTool_EmptyDescriptionIsLeftOut;
     [Test]
     procedure TestRegisterTool_StructuredTagProducesOutputSchema;
     [Test]
@@ -273,6 +284,8 @@ type
     procedure TestRegisterTemplate_TooFewParamNamesRaises;
     [Test]
     procedure TestRegisterTemplate_UriPlaceholderMismatchRaises;
+    [Test]
+    procedure TestRegisterTemplate_EachVariableIsAParameter;
 
     [Test]
     procedure TestRegisterUI_RegistersUnderConfiguredUri;
@@ -346,6 +359,13 @@ type
     function AttrGreet: string;
   end;
 
+  // A prompt with names and nothing else.
+  TBarePromptClass = class
+  public
+    [McpPrompt('bare_prompt', '', '')]
+    function Bare([McpArgument('who', '')] const AWho: string): string;
+  end;
+
   [TestFixture]
   TMCPPromptsConfigRegisterPromptTest = class(TObject)
   private
@@ -365,6 +385,8 @@ type
     procedure TestRegisterPrompt_ArgumentsUseConfiguredNamesDescriptionsAndRequired;
     [Test]
     procedure TestRegisterPrompt_NoArgsMethodProducesEmptyArguments;
+    [Test]
+    procedure TestRegisterPrompt_EmptyTextsAreLeftOut;
     [Test]
     procedure TestRegisterPrompt_TagsApplyCategoryAndDisabled;
     [Test]
@@ -476,6 +498,13 @@ begin
   Result := 'app';
 end;
 
+{ TBareToolClass }
+
+function TBareToolClass.Bare: string;
+begin
+  Result := 'bare';
+end;
+
 { TMCPToolsConfigRegisterToolTest }
 
 procedure TMCPToolsConfigRegisterToolTest.Setup;
@@ -578,6 +607,27 @@ begin
   Assert.IsTrue(LTool.Annotations.DestructiveHint.HasValue and LTool.Annotations.DestructiveHint.Value);
   Assert.IsTrue(LTool.Annotations.IdempotentHint.HasValue and LTool.Annotations.IdempotentHint.Value);
   Assert.IsTrue(LTool.Annotations.OpenWorldHint.HasValue and LTool.Annotations.OpenWorldHint.Value);
+end;
+
+procedure TMCPToolsConfigRegisterToolTest.TestRegisterTool_TitleTagIsTheTitle;
+begin
+  FConfig.Tools
+    .RegisterTool(TManualToolClass, 'NoParams', 'titled_tool', 'A tool', 'readonly,title=For the people').EndTool
+    .RegisterTool(TManualToolClass, 'NoParams', 'plain_tool', 'A tool', 'readonly').EndTool;
+
+  Assert.AreEqual('For the people', FConfig.Tools.Registry['titled_tool'].Title.Value);
+  // An empty title is one a client would show
+  Assert.IsFalse(FConfig.Tools.Registry['plain_tool'].Title.HasValue);
+end;
+
+procedure TMCPToolsConfigRegisterToolTest.TestRegisterTool_EmptyDescriptionIsLeftOut;
+begin
+  FConfig.Tools
+    .RegisterTool(TManualToolClass, 'NoParams', 'manual_tool', '').EndTool
+    .RegisterClass(TBareToolClass);
+
+  Assert.IsFalse(FConfig.Tools.Registry['manual_tool'].Description.HasValue);
+  Assert.IsFalse(FConfig.Tools.Registry['bare_tool'].Description.HasValue);
 end;
 
 procedure TMCPToolsConfigRegisterToolTest.TestRegisterTool_StructuredTagProducesOutputSchema;
@@ -1288,6 +1338,18 @@ begin
   );
 end;
 
+procedure TMCPResourcesConfigRegisterResourceTest.TestRegisterTemplate_EachVariableIsAParameter;
+begin
+  // Two in one expression, and the operators are not part of the names
+  FConfig.Resources
+    .RegisterTemplate(TManualTemplateClass, 'GetItemDetail', 'search', 'res://search{?text,field}', ['text', 'field'])
+    .RegisterTemplate(TManualTemplateClass, 'GetItem', 'file', 'res://files/{+path}', ['path']);
+
+  Assert.AreEqual('search', FConfig.Resources.GetTemplate('res://search?field=x').Name);
+  Assert.AreEqual('file', FConfig.Resources.GetTemplate('res://files/a/b').Name);
+  Assert.IsNull(FConfig.Resources.GetTemplate('res://search?other=x'));
+end;
+
 procedure TMCPResourcesConfigRegisterResourceTest.TestRegisterTemplate_UriPlaceholderMismatchRaises;
 begin
   Assert.WillRaise(
@@ -1671,6 +1733,13 @@ begin
   Result := 'attr greeting';
 end;
 
+{ TBarePromptClass }
+
+function TBarePromptClass.Bare(const AWho: string): string;
+begin
+  Result := AWho;
+end;
+
 { TMCPPromptsConfigRegisterPromptTest }
 
 procedure TMCPPromptsConfigRegisterPromptTest.Setup;
@@ -1736,6 +1805,26 @@ begin
 
   LPrompt := FConfig.Prompts.Registry['no_args'];
   Assert.AreEqual(0, Length(LPrompt.Arguments));
+end;
+
+procedure TMCPPromptsConfigRegisterPromptTest.TestRegisterPrompt_EmptyTextsAreLeftOut;
+var
+  LName: string;
+  LPrompt: TMCPPrompt;
+begin
+  FConfig.Prompts
+    .RegisterPrompt(TManualPromptClass, 'Greet', 'manual_prompt', [TMCPPromptArgConfig.New('AName', 'name')])
+    .RegisterClass(TBarePromptClass);
+
+  for LName in ['manual_prompt', 'bare_prompt'] do
+  begin
+    LPrompt := FConfig.Prompts.Registry[LName];
+    // Clients fall back to the name when there is no title, not when it is empty
+    Assert.IsFalse(LPrompt.Title.HasValue, LName);
+    Assert.IsFalse(LPrompt.Description.HasValue, LName);
+    Assert.AreEqual(1, Length(LPrompt.Arguments), LName);
+    Assert.IsFalse(LPrompt.Arguments[0].Description.HasValue, LName);
+  end;
 end;
 
 procedure TMCPPromptsConfigRegisterPromptTest.TestRegisterPrompt_TagsApplyCategoryAndDisabled;

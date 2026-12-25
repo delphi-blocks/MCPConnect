@@ -92,6 +92,8 @@ type
     procedure TestSetListChangedDoesNotTouchExplicitCapabilities();
 
     [Test]
+    procedure TestLoggingIsDeclaredByAnEmptyObject;
+    [Test]
     procedure TestAnExplicitCapabilitySetIsUsedVerbatim();
     [Test]
     procedure TestAnExplicitSetCanAdvertiseLessThanIsRegistered();
@@ -114,6 +116,8 @@ type
 implementation
 
 uses
+  Neon.Core.Persistence.JSON,
+
   MCPConnect.MCP.Attributes,
   MCPConnect.MCP.Types.Prompts;
 
@@ -426,6 +430,44 @@ begin
   LResult := Discover(True);
   try
     Assert.AreNotEqual('true', ListChangedOf(LResult, 'tools'), LResult.ToJSON);
+  finally
+    LResult.Free;
+  end;
+end;
+
+procedure TDiscoverTest.TestLoggingIsDeclaredByAnEmptyObject;
+var
+  LResult: TJSONObject;
+  LRead: TServerCapabilities;
+begin
+  ConfigureFull();
+
+  // Not inferred: the registry does not tell whether a tool logs
+  LResult := Discover;
+  try
+    Assert.IsNull(CapabilitiesOf(LResult).GetValue('logging'), LResult.ToJSON);
+  finally
+    LResult.Free;
+  end;
+
+  FServer.Plugin.Configure<IMCPConfig>
+    .Server
+      .SetCapabilities([TMCPCapability.Tools, TMCPCapability.Logging])
+    .BackToMCP
+  .ApplyConfig;
+
+  LResult := Discover;
+  try
+    Assert.AreEqual('{"logging":{},"tools":{"listChanged":false}}', CapabilitiesOf(LResult).ToJSON);
+
+    // And a client can tell it from one that is not there
+    LRead := TNeon.JSONToObject<TServerCapabilities>(CapabilitiesOf(LResult), MCPNeonConfig);
+    try
+      Assert.IsTrue(Assigned(LRead.Logging));
+      Assert.IsFalse(Assigned(LRead.Completions));
+    finally
+      LRead.Free;
+    end;
   finally
     LResult.Free;
   end;

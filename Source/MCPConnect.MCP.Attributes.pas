@@ -120,6 +120,17 @@ type
   private
     FUriTemplate: string;
   public
+    /// <summary>
+    ///   The template (RFC 6570) of the URIs the method answers, with a
+    ///   variable for each parameter of the method.
+    /// </summary>
+    /// <remarks>
+    ///   "{name}" takes what is between two slashes, "{+name}" the slashes too.
+    ///   The parameters of a query, "{?name,other}", may be missing from the
+    ///   URI: the method gets an empty string. TMCPUriTemplate.Match has the
+    ///   rest. Which of two templates answers a URI that both match is not
+    ///   defined.
+    /// </remarks>
     property UriTemplate: string read FUriTemplate;
     constructor Create(const AName, AUriTemplate: string; const AMime: string = ''; const ADescription: string = ''; const AAdditionalTags: string = '');
   end;

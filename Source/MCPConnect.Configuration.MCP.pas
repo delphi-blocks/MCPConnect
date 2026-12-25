@@ -1064,7 +1064,6 @@ type
   private
     function ParamIsType(AParam: TRttiParameter; ATypes: TypeKindSet): Boolean;
     function ValidUriResource(const AUri: string): Boolean;
-    function GetUriParams(const AUri: string): TArray<string>;
     function FileNameToUri(const AFileName: string): string;
 
     /// <summary>
@@ -1561,10 +1560,23 @@ uses
   MCPConnect.MCP.Middleware.Default,
   MCPConnect.MCP.Middleware.Headers,
   MCPConnect.MCP.Middleware.RequestMeta,
+  MCPConnect.MCP.UriTemplate,
   // Linked for its initialization section, which registers the standard MCP methods (server/discover, tools/*,
   // resources/*, ...). Every MCP server configures IMCPConfig, so the methods can no longer go missing because the
   // application left this unit out of its uses clause (-32601 on every call).
   MCPConnect.MCP.Server.Api;
+
+/// <summary>
+///   A text to leave out when it is empty: a NullString takes an empty string as a value, which would emit "description": ""
+///   for one that was not given.
+/// </summary>
+function OptionalText(const AText: string): NullString;
+begin
+  if AText.IsEmpty then
+    Result := nil
+  else
+    Result := AText;
+end;
 
 constructor TMCPConfig.Create(AApp: IJRPCApplication);
 begin
@@ -1796,7 +1808,7 @@ begin
     LTool := TMCPTool.Create;
     try
       LTool.Name := LScope + LToolAttr.Name;
-      LTool.Description := LToolAttr.Description;
+      LTool.Description := OptionalText(LToolAttr.Description);
       LTool.ToolClass := AClass;
       LTool.Method := LMethod;
       LTool.RequiredScopes := GetRequiredScopes(AClass, LMethod);
@@ -1871,7 +1883,7 @@ begin
   Result.RequiredScopes := GetRequiredScopes(AClass, LMethod);
 
   Result.Name := AName;
-  Result.Description := ADescription;
+  Result.Description := OptionalText(ADescription);
   Result.Tags.TagMap.Clear;
   Result.Tags.Parse(ATags);
 end;
@@ -1985,6 +1997,10 @@ begin
 
   if SetIcon(ATool.Tags.GetValueAs<string>('icon'), LIcon) then
     ATool.Icons := ATool.Icons + [LIcon];
+
+  // Assigned only when present, as for a resource (see ApplyResourceTags)
+  if ATool.Tags.Exists('title') then
+    ATool.Title := ATool.Tags.GetValueAs<string>('title');
 
   ATool.Category := ATool.Tags.GetValueAs<string>('category');
   ATool.Disabled := ATool.Tags.GetBoolValue('disabled');
@@ -2249,6 +2265,9 @@ begin
   if TMCPCapability.Prompts in ACapabilities then
     Capabilities.Prompts.ListChanged := False;
 
+  if TMCPCapability.Logging in ACapabilities then
+    Capabilities.EnableLogging;
+
   if TMCPCapability.Completions in ACapabilities then
     Capabilities.EnableCompletions;
 
@@ -2454,33 +2473,19 @@ end;
 function TMCPResourcesConfig.GetTemplate(const AUri: string): TMCPResourceTemplate;
 begin
   Result := nil;
-  var router := TRouteMatcher.Create;
-  try
-    for var pair in TemplateRegistry do
-      if router.Match(pair.Key, AUri) then
-        Exit(pair.Value);
-  finally
-    router.Free;
-  end;
+  for var pair in TemplateRegistry do
+    if TMCPUriTemplate.Match(pair.Key, AUri, nil) then
+      Exit(pair.Value);
 end;
 
 function TMCPResourcesConfig.HasAppResources: Boolean;
 begin
   for var LPair in Registry do
     if LPair.Key.StartsWith('ui://') or
-       SameText(LPair.Value.MimeType.Value, MCP_APP_MIME_TYPE) then
+       SameText(LPair.Value.MimeType.GetValueOrDefault, MCP_APP_MIME_TYPE) then
       Exit(True);
 
   Result := False;
-end;
-
-function TMCPResourcesConfig.GetUriParams(const AUri: string): TArray<string>;
-begin
-  Result := [];
-  var matches := TRegEx.Matches(AUri, URI_REGEX);
-
-  for var match in matches do
-    Result := Result + [match.Value];
 end;
 
 function TMCPResourcesConfig.ParamIsType(AParam: TRttiParameter; ATypes: TypeKindSet): Boolean;
@@ -2507,7 +2512,7 @@ begin
     LRes.Name := AAttr.Name;
     LRes.Uri := AAttr.Uri;
     LRes.MimeType := MCP_APP_MIME_TYPE;
-    LRes.Description := AAttr.Description;
+    LRes.Description := OptionalText(AAttr.Description);
     LRes.ResourceClass := AClass;
     LRes.Method := AMethod;
     LRes.RequiredScopes := GetRequiredScopes(AClass, AMethod);
@@ -2534,8 +2539,8 @@ begin
   try
     LRes.Name := AAttr.Name;
     LRes.Uri := AAttr.Uri;
-    LRes.MimeType := AAttr.MimeType;
-    LRes.Description := AAttr.Description;
+    LRes.MimeType := OptionalText(AAttr.MimeType);
+    LRes.Description := OptionalText(AAttr.Description);
     LRes.ResourceClass := AClass;
     LRes.Method := AMethod;
     LRes.RequiredScopes := GetRequiredScopes(AClass, AMethod);
@@ -2643,8 +2648,8 @@ begin
     LRes.RequiredScopes := GetRequiredScopes(AClass, LMethod);
     LRes.Name := AName;
     LRes.Uri := AUri;
-    LRes.MimeType := AMime;
-    LRes.Description := ADescription;
+    LRes.MimeType := OptionalText(AMime);
+    LRes.Description := OptionalText(ADescription);
     ApplyResourceTags(LRes, ATags);
 
     Registry.Add(AUri, LRes);
@@ -2679,7 +2684,7 @@ begin
   if not Assigned(LMethod) then
     raise EMCPException.CreateFmt(SMethodNotFoundInClassFmt, [AMethodName, AClass.ClassName]);
 
-  LUriParams := GetUriParams(AUriTemplate);
+  LUriParams := TMCPUriTemplate.Names(AUriTemplate);
   if Length(LUriParams) = 0 then
     raise EMCPException.Create(STemplateUriMustHaveParams);
 
@@ -2714,8 +2719,8 @@ begin
     LTpl.RequiredScopes := GetRequiredScopes(AClass, LMethod);
     LTpl.Name := AName;
     LTpl.UriTemplate := AUriTemplate;
-    LTpl.MimeType := AMime;
-    LTpl.Description := ADescription;
+    LTpl.MimeType := OptionalText(AMime);
+    LTpl.Description := OptionalText(ADescription);
     ApplyResourceTags(LTpl, ATags);
 
     for I := 0 to High(LParams) do
@@ -2741,7 +2746,7 @@ procedure TMCPResourcesConfig.RegisterTplMethod(AClass: TClass; AMethod: TRttiMe
 var
   LTpl: TMCPResourceTemplate;
 begin
-  var uriParams := GetUriParams(AAttr.UriTemplate);
+  var uriParams := TMCPUriTemplate.Names(AAttr.UriTemplate);
 
   if Length(uriParams) = 0 then
     raise EMCPException.Create(STemplateUriMustHaveParams);
@@ -2762,8 +2767,8 @@ begin
   try
     LTpl.Name := AAttr.Name;
     LTpl.UriTemplate := AAttr.UriTemplate;
-    LTpl.MimeType := AAttr.MimeType;
-    LTpl.Description := AAttr.Description;
+    LTpl.MimeType := OptionalText(AAttr.MimeType);
+    LTpl.Description := OptionalText(AAttr.Description);
     LTpl.ResourceClass := AClass;
     LTpl.Method := AMethod;
     LTpl.RequiredScopes := GetRequiredScopes(AClass, AMethod);
@@ -2819,7 +2824,7 @@ begin
     LApp.Name := AName;
     LApp.Uri := AUri;
     LApp.MimeType := MCP_APP_MIME_TYPE;
-    LApp.Description := ADescription;
+    LApp.Description := OptionalText(ADescription);
     ApplyResourceTags(LApp, ATags);
 
     if Assigned(AUIConfig) then
@@ -2955,7 +2960,7 @@ begin
     { TODO -opaolo -c : Customize the URI (URI Schemes?) 16/02/2026 13:01:25 }
     LRes.Uri := FileNameToUri(AFileName);
     LRes.MimeType := LMime;
-    LRes.Description := ADescription;
+    LRes.Description := OptionalText(ADescription);
     LRes.ResourceClass := RES_CLASS;
     LRes.Method := LMethod;
 
@@ -3091,8 +3096,8 @@ begin
     LPrompt := TMCPPrompt.Create;
     try
       LPrompt.Name := LScope + LPromptAttr.Name;
-      LPrompt.Title := LPromptAttr.Title;
-      LPrompt.Description := LPromptAttr.Description;
+      LPrompt.Title := OptionalText(LPromptAttr.Title);
+      LPrompt.Description := OptionalText(LPromptAttr.Description);
       LPrompt.PromptClass := AClass;
       LPrompt.Method := LMethod;
       LPrompt.RequiredScopes := GetRequiredScopes(AClass, LMethod);
@@ -3153,8 +3158,8 @@ begin
     LPrompt.Method := LMethod;
     LPrompt.RequiredScopes := GetRequiredScopes(AClass, LMethod);
     LPrompt.Name := AName;
-    LPrompt.Title := ATitle;
-    LPrompt.Description := ADescription;
+    LPrompt.Title := OptionalText(ATitle);
+    LPrompt.Description := OptionalText(ADescription);
     LPrompt.Tags.Parse(ATags);
 
     WritePrompt(LPrompt);

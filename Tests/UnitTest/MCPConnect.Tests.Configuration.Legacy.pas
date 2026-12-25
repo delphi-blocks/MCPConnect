@@ -81,6 +81,8 @@ type
     [Test]
     procedure TestInitializeCapabilitiesFollowTheRegistry();
     [Test]
+    procedure TestInitializeDoesNotDeclareLogging();
+    [Test]
     procedure TestTheResultCarriesNoMeta();
     [Test]
     procedure TestInitializedIsAccepted();
@@ -317,6 +319,27 @@ begin
     // One tool is registered, and presence is the declaration
     Assert.IsNotNull(TJSONObject(LCapabilities).GetValue('tools'), LResult.ToJSON);
     Assert.IsNull(TJSONObject(LCapabilities).GetValue('prompts'), LResult.ToJSON);
+  finally
+    LResult.Free;
+  end;
+end;
+
+procedure TLegacyConfigTest.TestInitializeDoesNotDeclareLogging;
+var
+  LResult: TJSONObject;
+begin
+  Configure(True);
+  FServer.Plugin.Configure<IMCPConfig>
+    .Server
+      .SetCapabilities([TMCPCapability.Tools, TMCPCapability.Logging])
+    .BackToMCP
+  .ApplyConfig;
+
+  LResult := ResultOf(Post('{"jsonrpc":"2.0","id":1,"method":"initialize",' +
+    '"params":{"protocolVersion":"2025-06-18","capabilities":{}}}'));
+  try
+    // A legacy client that read it would call logging/setLevel
+    Assert.AreEqual('{"tools":{"listChanged":false}}', LResult.GetValue('capabilities').ToJSON);
   finally
     LResult.Free;
   end;

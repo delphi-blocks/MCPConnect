@@ -377,6 +377,7 @@ end;
 - A variable that is not in the dictionary leaves nothing behind; one with an empty value is there: `{?lang}` gives `?lang=`.
 - All the operators and the `:n` prefix work. Values are strings only, so the `*` modifier changes nothing.
 - An expression that is not valid stays as it is written, and the text outside the expressions is never encoded: servers compare it with that of their template.
+- `Match(ATemplate, AUri, AValues)` is the way back, from a URI to the values. It is what an MCPConnect server finds the template of a `resources/read` with, so there the parameters of `{?lang}` may be missing and `{+path}` takes the slashes too.
 
 `resources/read` may answer `input_required`: the client runs the [MRTR](#answering-the-server-mrtr) round trip with the same handlers `CallTool` uses.
 
@@ -611,6 +612,7 @@ end;
 - **stdio**: the call is completed at once and the server gets `notifications/cancelled`, so the tool stops working. The connection stays usable, other calls included.
 - **HTTP (2026-07-28)**: the answer stream is closed, which is how this revision cancels; a server sees the disconnect at its next write. No notification is sent: a stateless server could not tie it to the request.
 - **HTTP, legacy session**: the stream is closed and `notifications/cancelled` is also sent inside the session, from a thread of its own.
+- **`initialize`** of a legacy session: the older revisions forbid a client to cancel it, so `Connect` stops waiting, after a `Cancel` or a timeout, and the server is not told.
 - An operation is one call of a client method, however many requests it takes: the pages of a list, the rounds of an `input_required` answer, the attempts of `Connect`. A `Cancel` that lands between two of them stops it before the next one.
 - An operation whose last answer already arrived returns it, and so does one whose last HTTP request was just about to leave when `Cancel` ran. A handler running inside the call (`OnElicitation` waiting for the user) is not interrupted: the call stops once it returns. A call started after `Cancel` is not affected. Subscriptions are closed through `IMCPSubscription.Close`.
 

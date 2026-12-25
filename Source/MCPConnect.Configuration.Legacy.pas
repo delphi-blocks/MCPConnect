@@ -347,6 +347,11 @@ begin
       Result.Capabilities.Assign(MCPConfig.Server.Capabilities)
     else
       InferCapabilities(Result.Capabilities);
+
+    // To a legacy client "logging" also means that the server answers
+    // logging/setLevel, and this build does not: the level it knows comes with
+    // each request, in a "_meta" the older revisions do not have
+    FreeAndNil(Result.Capabilities.Logging);
   except
     Result.Free;
     raise;

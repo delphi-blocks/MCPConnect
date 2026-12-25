@@ -394,8 +394,11 @@ end;
 
 class function TPromptArgument.New(const AName, ADescription: string): TPromptArgument;
 begin
+  Result := Default(TPromptArgument);
   Result.Name := AName;
-  Result.Description := ADescription;
+  // An empty one is left out: a NullString would take it as a value, and emit "description": ""
+  if not ADescription.IsEmpty then
+    Result.Description := ADescription;
 end;
 
 { TPromptMessage<T> }

@@ -58,9 +58,19 @@ const
   MCP_OAUTH_MAX_DOCUMENT = 1024 * 1024;
 
   /// <summary>
-  ///   Seconds after a login in which a refusal of its token is final. Another login would give the same token.
+  ///   Seconds after a login in which another one is not started: it would give the same token.
   /// </summary>
-  MCP_OAUTH_FRESH_TOKEN = 60;
+  MCP_OAUTH_LOGIN_INTERVAL = 60;
+
+  /// <summary>
+  ///   Seconds before its end in which a token is renewed; less for a token that lives shorter than four times this.
+  /// </summary>
+  MCP_OAUTH_REFRESH_MARGIN = 60;
+
+  /// <summary>
+  ///   Seconds after a failed renewal in which it is not tried again, as long as the token is still valid.
+  /// </summary>
+  MCP_OAUTH_REFRESH_RETRY = 30;
 
 type
   /// <summary>
@@ -212,8 +222,8 @@ type
   ///   a UI. Set the properties and the clients before the first request; after that every method can be called from any
   ///   thread, and calls refused together share one login.
   ///
-  ///   Tokens are in memory only. An expired one means signing in again, and a request for more scopes is not acted
-  ///   upon: the refusal reaches the caller.
+  ///   A token is renewed without the user as long as the authorization server gives refresh tokens. The user is asked
+  ///   when that ends, and when an operation needs more scopes than the token has. Tokens are in memory only.
   /// </remarks>
   TMCPOAuthAuthorizer = class(TInterfacedObject, IMCPAuthorizer)
   private type
@@ -221,16 +231,6 @@ type
       Issuer: string;
       Id: string;
       Secret: string;
-    end;
-
-    TToken = record
-      AccessToken: string;
-      IssuedAt: UInt64;
-
-      /// <summary>
-      ///   Seconds; 0 when the server did not say.
-      /// </summary>
-      Lifetime: Int64;
     end;
 
     TResource = record
@@ -244,7 +244,43 @@ type
       AuthorizationEndpoint: string;
       TokenEndpoint: string;
       AuthMethods: TArray<string>;
+      Scopes: TArray<string>;
       SendsIssuer: Boolean;
+    end;
+
+    /// <summary>
+    ///   A token, and what it takes to renew it. The refresh token only ever goes to the server that issued it.
+    /// </summary>
+    TToken = record
+      AccessToken: string;
+      RefreshToken: string;
+      Server: TServer;
+      Client: TClient;
+      Resource: string;
+
+      /// <summary>
+      ///   The scopes the user has been asked for, granted or not.
+      /// </summary>
+      Scopes: TArray<string>;
+
+      /// <summary>
+      ///   Seconds; 0 when the server did not say.
+      /// </summary>
+      Lifetime: Int64;
+
+      /// <summary>
+      ///   It came from the refresh token, not from a login.
+      /// </summary>
+      Renewed: Boolean;
+
+      // Ticks, in milliseconds
+      IssuedAt: UInt64;
+      LoginAt: UInt64;
+      RetryAt: UInt64;
+
+      function Age: Int64;
+      function Expired: Boolean;
+      function AboutToExpire: Boolean;
     end;
   private
     FAgent: IMCPLoginAgent;
@@ -254,6 +290,10 @@ type
     FTokens: TDictionary<string, TToken>;
     FLoginTimeout: Cardinal;
     FRequestTimeout: Cardinal;
+    FLoginInterval: Cardinal;
+    FInteractive: Boolean;
+    // A login is waiting for the user. Written by the thread that holds FLoginLock.
+    FAsking: Boolean;
     FOnSelectServer: TMCPSelectServerFunc;
 
     class procedure CheckCancelled(const ACancelled: TMCPCancelCheck); static;
@@ -269,23 +309,47 @@ type
 
     /// <summary>
     ///   Gets or, with ABody, posts to AURL. Returns the JSON object of the answer, nil when there is none; the caller
-    ///   owns it. AProblem says why it is not usable: with an error status there may be both.
+    ///   owns it. AProblem says why it is not usable: with an error status there may be both. AStatus is 0 when there
+    ///   was no answer.
     /// </summary>
-    function Request(const AURL, ABody, AAuthorization: string; out AProblem: string): TJSONObject;
+    function Request(const AURL, ABody, AAuthorization: string; out AStatus: Integer; out AProblem: string): TJSONObject;
 
     /// <summary>
-    ///   The token for AResourceURL, empty when there is none or it has expired. AAge is its age in seconds.
+    ///   Takes FLoginLock. Without AWaitForUser it gives up, and returns False, when the one who has it is waiting for
+    ///   the user to sign in.
     /// </summary>
-    function ValidToken(const AResourceURL: string; out AAge: Int64): string;
+    function Lock(AWaitForUser: Boolean; const ACancelled: TMCPCancelCheck): Boolean;
+
+    function FindToken(const AResourceURL: string; out AToken: TToken): Boolean;
+
+    /// <summary>
+    ///   Puts ANew in the place of AOld. False when AOld is no longer there: the user has logged out in the meantime.
+    /// </summary>
+    function ReplaceToken(const AResourceURL: string; const AOld, ANew: TToken): Boolean;
+
+    /// <summary>
+    ///   Renews AToken with its refresh token; FLoginLock has to be held. False when the authorization server does not
+    ///   take the refresh token any more, which is then forgotten. Raises when it could not be asked.
+    /// </summary>
+    function Refresh(const AResourceURL: string; const AToken: TToken): Boolean;
 
     function FindClient(const AIssuer: string; out AClient: TClient): Boolean;
     function FindResource(const AChallenge: TMCPAuthChallenge): TResource;
     function SelectIssuer(const AResource: TResource): string;
     function FindServer(const AIssuer, AServerURL: string): TServer;
-    function Login(const AChallenge: TMCPAuthChallenge; const ACancelled: TMCPCancelCheck): TToken;
+
+    /// <summary>
+    ///   Has the user sign in. The scopes of APrevious are asked for again, so that a new one does not cost the others.
+    /// </summary>
+    function Login(const AChallenge: TMCPAuthChallenge; const APrevious: TToken;
+      const ACancelled: TMCPCancelCheck): TToken;
     class function CodeOf(const AQuery, AState: string; const AServer: TServer): string; static;
-    function Redeem(const AServer: TServer; const AClient: TClient;
-      const ACode, ARedirectURI, AVerifier, AResource: string): TToken;
+
+    /// <summary>
+    ///   Sends AGrant to the token endpoint of AToken.Server, and puts the answer into AToken. When it raises, ARefused
+    ///   tells whether the server turned the grant down, or could not deal with it now.
+    /// </summary>
+    procedure RequestToken(var AToken: TToken; const AGrant: string; out ARefused: Boolean);
   public
     constructor Create(const AAgent: IMCPLoginAgent);
     destructor Destroy; override;
@@ -307,6 +371,18 @@ type
 
     property LoginTimeout: Cardinal read FLoginTimeout write FLoginTimeout;
     property RequestTimeout: Cardinal read FRequestTimeout write FRequestTimeout;
+
+    /// <summary>
+    ///   False to renew tokens but never ask the user to sign in: the refusal of the server reaches the caller. For a
+    ///   service, or while nobody is at the screen. True by default; can be changed at any time.
+    /// </summary>
+    property Interactive: Boolean read FInteractive write FInteractive;
+
+    /// <summary>
+    ///   Seconds that have to pass after a login before a refusal of its token starts another. Until then the refusal
+    ///   raises an EMCPAuthorizationError: it is the configuration that is wrong, not the token.
+    /// </summary>
+    property LoginInterval: Cardinal read FLoginInterval write FLoginInterval;
 
     /// <summary>
     ///   Without it, the first server AddClient knows is used, or simply the first.
@@ -342,6 +418,8 @@ resourcestring
   SMCPAuthTokenRefused = 'The authorization server refused to issue a token: %s';
   SMCPAuthTokenInvalid = 'The authorization server answered without a usable bearer token';
   SMCPAuthTokenRejected = 'The server [%s] refuses the token the user has just signed in for: %s';
+  SMCPAuthScopeRejected = 'The server [%s] needs the scope "%s", and the token still does not have it after the user ' +
+    'has signed in for it. Logout starts over';
   SMCPAuthNotJSON = 'the answer is not a JSON object';
   SMCPAuthTooLarge = 'the answer is too large';
   SMCPAuthCancelled = 'The login was cancelled';
@@ -349,12 +427,13 @@ resourcestring
 implementation
 
 uses
-  System.NetEncoding, System.Hash, System.Net.HttpClient,
+  System.Math, System.NetEncoding, System.Hash, System.Net.HttpClient,
 
   MCPConnect.Security.Jwks;
 
 const
   RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
+  OFFLINE_ACCESS = 'offline_access';
 
 {$IFDEF MSWINDOWS}
 const
@@ -593,6 +672,23 @@ begin
   Result.Challenge := ChallengeOf(Result.Verifier);
 end;
 
+{ TMCPOAuthAuthorizer.TToken }
+
+function TMCPOAuthAuthorizer.TToken.Age: Int64;
+begin
+  Result := (TThread.GetTickCount64 - IssuedAt) div 1000;
+end;
+
+function TMCPOAuthAuthorizer.TToken.Expired: Boolean;
+begin
+  Result := (AccessToken = '') or ((Lifetime > 0) and (Age >= Lifetime));
+end;
+
+function TMCPOAuthAuthorizer.TToken.AboutToExpire: Boolean;
+begin
+  Result := Expired or ((Lifetime > 0) and (Age >= Lifetime - Min(MCP_OAUTH_REFRESH_MARGIN, Lifetime div 4)));
+end;
+
 { TMCPOAuthAuthorizer }
 
 constructor TMCPOAuthAuthorizer.Create(const AAgent: IMCPLoginAgent);
@@ -604,6 +700,8 @@ begin
   FAgent := AAgent;
   FLoginTimeout := MCP_OAUTH_LOGIN_TIMEOUT;
   FRequestTimeout := MCP_OAUTH_REQUEST_TIMEOUT;
+  FLoginInterval := MCP_OAUTH_LOGIN_INTERVAL;
+  FInteractive := True;
   FLoginLock := TCriticalSection.Create;
   FTokensLock := TCriticalSection.Create;
   FTokens := TDictionary<string, TToken>.Create;
@@ -675,7 +773,8 @@ begin
       Result[LIndex] := ' ';
 end;
 
-function TMCPOAuthAuthorizer.Request(const AURL, ABody, AAuthorization: string; out AProblem: string): TJSONObject;
+function TMCPOAuthAuthorizer.Request(const AURL, ABody, AAuthorization: string; out AStatus: Integer;
+  out AProblem: string): TJSONObject;
 var
   LHTTP: THTTPClient;
   LResponse: IHTTPResponse;
@@ -686,6 +785,7 @@ var
 begin
   Result := nil;
   AProblem := '';
+  AStatus := 0;
   LTooLarge := False;
 
   LSource := nil;
@@ -722,6 +822,7 @@ begin
         LResponse := LHTTP.Post(AURL, LSource, nil, LHeaders);
       end;
 
+      AStatus := LResponse.StatusCode;
       if LTooLarge then
       begin
         AProblem := SMCPAuthTooLarge;
@@ -788,78 +889,191 @@ begin
   end;
 end;
 
-function TMCPOAuthAuthorizer.ValidToken(const AResourceURL: string; out AAge: Int64): string;
-var
-  LToken: TToken;
+function TMCPOAuthAuthorizer.Lock(AWaitForUser: Boolean; const ACancelled: TMCPCancelCheck): Boolean;
 begin
-  Result := '';
-  AAge := 0;
+  // No plain Enter: the thread that holds it may be waiting for a person
+  while not FLoginLock.TryEnter do
+  begin
+    CheckCancelled(ACancelled);
+    if FAsking and not AWaitForUser then
+      Exit(False);
+    Sleep(50);
+  end;
+  Result := True;
+end;
 
+function TMCPOAuthAuthorizer.FindToken(const AResourceURL: string; out AToken: TToken): Boolean;
+begin
   FTokensLock.Enter;
   try
-    if not FTokens.TryGetValue(AResourceURL, LToken) then
-      Exit;
+    Result := FTokens.TryGetValue(AResourceURL, AToken);
   finally
     FTokensLock.Leave;
   end;
+  if not Result then
+    AToken := Default(TToken);
+end;
 
-  AAge := (TThread.GetTickCount64 - LToken.IssuedAt) div 1000;
-  if (LToken.Lifetime = 0) or (AAge < LToken.Lifetime) then
-    Result := LToken.AccessToken;
+function TMCPOAuthAuthorizer.ReplaceToken(const AResourceURL: string; const AOld, ANew: TToken): Boolean;
+var
+  LCurrent: TToken;
+begin
+  FTokensLock.Enter;
+  try
+    Result := FTokens.TryGetValue(AResourceURL, LCurrent) and (LCurrent.IssuedAt = AOld.IssuedAt) and
+      (LCurrent.AccessToken = AOld.AccessToken);
+    if Result then
+      FTokens[AResourceURL] := ANew;
+  finally
+    FTokensLock.Leave;
+  end;
+end;
+
+function TMCPOAuthAuthorizer.Refresh(const AResourceURL: string; const AToken: TToken): Boolean;
+var
+  LToken: TToken;
+  LRefused: Boolean;
+begin
+  LToken := AToken;
+  LRefused := False;
+  try
+    // A server that rotates refresh tokens sends a new one; from another the old one goes on being good
+    RequestToken(LToken, 'grant_type=refresh_token&refresh_token=' + TMCPOAuthURL.Encode(AToken.RefreshToken), LRefused);
+    LToken.Renewed := True;
+    LToken.RetryAt := 0;
+    Result := ReplaceToken(AResourceURL, AToken, LToken);
+  except
+    on E: EMCPAuthorizationError do
+    begin
+      LToken := AToken;
+      if LRefused then
+        LToken.RefreshToken := ''
+      else
+        LToken.RetryAt := TThread.GetTickCount64 + MCP_OAUTH_REFRESH_RETRY * 1000;
+      ReplaceToken(AResourceURL, AToken, LToken);
+      if not LRefused then
+        raise;
+      Result := False;
+    end;
+  end;
 end;
 
 function TMCPOAuthAuthorizer.AccessToken(const AResourceURL: string; const ACancelled: TMCPCancelCheck): string;
+
+  function Usable(const AToken: TToken): string;
+  begin
+    if AToken.Expired then
+      Result := ''
+    else
+      Result := AToken.AccessToken;
+  end;
+
 var
-  LAge: Int64;
+  LToken: TToken;
 begin
-  Result := ValidToken(AResourceURL, LAge);
+  if not FindToken(AResourceURL, LToken) or not LToken.AboutToExpire or (LToken.RefreshToken = '') then
+    Exit(Usable(LToken));
+
+  if LToken.Expired then
+  begin
+    // Someone is signing in: go without a token, and let HandleChallenge decide whether this request can wait
+    if not Lock(False, ACancelled) then
+      Exit('');
+  end
+  // Still good: worth renewing, but not worth waiting for
+  else if (TThread.GetTickCount64 < LToken.RetryAt) or not FLoginLock.TryEnter then
+    Exit(Usable(LToken));
+
+  try
+    // Again, now that no one else can change it
+    if FindToken(AResourceURL, LToken) and LToken.AboutToExpire and (LToken.RefreshToken <> '') then
+    begin
+      try
+        Refresh(AResourceURL, LToken);
+      except
+        on E: EMCPAuthorizationError do
+          if LToken.Expired then
+            raise;
+      end;
+      FindToken(AResourceURL, LToken);
+    end;
+    Result := Usable(LToken);
+  finally
+    FLoginLock.Leave;
+  end;
 end;
 
 function TMCPOAuthAuthorizer.HandleChallenge(const AChallenge: TMCPAuthChallenge;
   const ACancelled: TMCPCancelCheck): Boolean;
 var
-  LCurrent, LReason: string;
-  LAge: Int64;
-  LToken: TToken;
+  LReason, LScope: string;
+  LInteractive, LAsked: Boolean;
+  LToken, LNew: TToken;
 begin
-  // The token is good, and signing in the same way would give the same one
-  if AChallenge.IsInsufficientScope then
+  LInteractive := AChallenge.Interactive and FInteractive;
+  if not Lock(LInteractive, ACancelled) then
     Exit(False);
-
-  // No plain Enter: the thread that holds it may be waiting for a person
-  while not FLoginLock.TryEnter do
-  begin
-    CheckCancelled(ACancelled);
-    Sleep(50);
-  end;
   try
     CheckCancelled(ACancelled);
+    FindToken(AChallenge.ResourceURL, LToken);
 
-    LCurrent := ValidToken(AChallenge.ResourceURL, LAge);
-    // Another call signed in while this one was being refused, or waiting above
-    if (LCurrent <> '') and (LCurrent <> AChallenge.Token) then
+    // Another call renewed it while this one was being refused, or waiting above
+    if not LToken.Expired and (LToken.AccessToken <> AChallenge.Token) then
       Exit(True);
 
-    if not AChallenge.Interactive then
-      Exit(False);
-
-    // Not the token but the configuration is wrong - the audience, the issuer. The browser would open again and again.
-    if (LCurrent <> '') and (LAge < MCP_OAUTH_FRESH_TOKEN) then
+    if AChallenge.IsInsufficientScope then
     begin
-      LReason := AChallenge.ErrorDescription;
-      if LReason = '' then
-        LReason := AChallenge.Error;
-      if LReason = '' then
-        LReason := Format('HTTP %d', [AChallenge.StatusCode]);
-      raise EMCPAuthorizationError.Create(TMCPAuthStage.Token,
-        Format(SMCPAuthTokenRejected, [AChallenge.ResourceURL, Printable(LReason)]), AChallenge.Error);
+      // Only the user can grant more, and only if the server says what
+      if not LInteractive or (Length(AChallenge.Scopes) = 0) then
+        Exit(False);
+
+      // Whether the token has a scope is for the MCP server to say. When it still does not after the user was asked for
+      // it, asking again would open the browser at every call.
+      LAsked := True;
+      for LScope in AChallenge.Scopes do
+        LAsked := LAsked and Contains(LToken.Scopes, LScope);
+      if LAsked then
+        raise EMCPAuthorizationError.Create(TMCPAuthStage.Token,
+          Format(SMCPAuthScopeRejected, [AChallenge.ResourceURL, Printable(AChallenge.Scope)]), AChallenge.Error);
+    end
+    else
+    begin
+      // Not when the token refused has just come from there
+      if (LToken.RefreshToken <> '') and
+        (LToken.Expired or not LToken.Renewed or (LToken.Age >= MCP_OAUTH_REFRESH_MARGIN)) then
+      begin
+        if Refresh(AChallenge.ResourceURL, LToken) then
+          Exit(True);
+        CheckCancelled(ACancelled);
+      end;
+
+      if not LInteractive then
+        Exit(False);
+
+      // Not the token but the configuration is wrong - the audience, the issuer. The browser would open again and again.
+      if not LToken.Expired and (TThread.GetTickCount64 - LToken.LoginAt < UInt64(FLoginInterval) * 1000) then
+      begin
+        LReason := AChallenge.ErrorDescription;
+        if LReason = '' then
+          LReason := AChallenge.Error;
+        if LReason = '' then
+          LReason := Format('HTTP %d', [AChallenge.StatusCode]);
+        raise EMCPAuthorizationError.Create(TMCPAuthStage.Token,
+          Format(SMCPAuthTokenRejected, [AChallenge.ResourceURL, Printable(LReason)]), AChallenge.Error);
+      end;
     end;
 
-    LToken := Login(AChallenge, ACancelled);
+    // The token at hand stays until there is a new one: when the user does not grant more, it is still good for the rest
+    FAsking := True;
+    try
+      LNew := Login(AChallenge, LToken, ACancelled);
+    finally
+      FAsking := False;
+    end;
 
     FTokensLock.Enter;
     try
-      FTokens.AddOrSetValue(AChallenge.ResourceURL, LToken);
+      FTokens.AddOrSetValue(AChallenge.ResourceURL, LNew);
     finally
       FTokensLock.Leave;
     end;
@@ -874,6 +1088,7 @@ var
   LURLs, LReport: TArray<string>;
   LURL, LProblem: string;
   LDocument: TJSONObject;
+  LStatus: Integer;
 begin
   // The server's own word stands alone; the well-known URLs are for one that gave none
   if AChallenge.ResourceMetadata <> '' then
@@ -886,7 +1101,7 @@ begin
   begin
     CheckURL(LURL, AChallenge.ResourceURL, 'resource metadata URL');
 
-    LDocument := Request(LURL, '', '', LProblem);
+    LDocument := Request(LURL, '', '', LStatus, LProblem);
     try
       if LProblem = '' then
       begin
@@ -937,13 +1152,14 @@ var
   LURL, LProblem: string;
   LReport: TArray<string>;
   LDocument: TJSONObject;
+  LStatus: Integer;
 begin
   CheckURL(AIssuer, AServerURL, 'authorization server');
 
   LReport := [];
   for LURL in TOAuthMetadataProvider.DiscoveryUrlsFor(AIssuer) do
   begin
-    LDocument := Request(LURL, '', '', LProblem);
+    LDocument := Request(LURL, '', '', LStatus, LProblem);
     try
       if LProblem = '' then
       begin
@@ -954,6 +1170,7 @@ begin
           Result.AuthorizationEndpoint := Text(LDocument, 'authorization_endpoint');
           Result.TokenEndpoint := Text(LDocument, 'token_endpoint');
           Result.AuthMethods := List(LDocument, 'token_endpoint_auth_methods_supported');
+          Result.Scopes := List(LDocument, 'scopes_supported');
           Result.SendsIssuer := LDocument.Values['authorization_response_iss_parameter_supported'] is TJSONTrue;
 
           if (Result.AuthorizationEndpoint = '') or (Result.TokenEndpoint = '') then
@@ -978,7 +1195,8 @@ begin
     Format(SMCPAuthNoServerMetadata, [AIssuer, string.Join('; ', LReport)]));
 end;
 
-function TMCPOAuthAuthorizer.Login(const AChallenge: TMCPAuthChallenge; const ACancelled: TMCPCancelCheck): TToken;
+function TMCPOAuthAuthorizer.Login(const AChallenge: TMCPAuthChallenge; const APrevious: TToken;
+  const ACancelled: TMCPCancelCheck): TToken;
 var
   LResource: TResource;
   LServer: TServer;
@@ -986,7 +1204,8 @@ var
   LSession: IMCPLoginSession;
   LPkce: TMCPPkce;
   LScopes: TArray<string>;
-  LState, LURL, LRedirectURI, LCode: string;
+  LState, LURL, LRedirectURI, LCode, LScope: string;
+  LRefused: Boolean;
 
   procedure Add(const AName, AValue: string);
   begin
@@ -1010,6 +1229,14 @@ begin
   LScopes := AChallenge.Scopes;
   if Length(LScopes) = 0 then
     LScopes := LResource.Scopes;
+  // Another server may not know them
+  if APrevious.Server.Issuer = LServer.Issuer then
+    for LScope in APrevious.Scopes do
+      if not Contains(LScopes, LScope) then
+        LScopes := LScopes + [LScope];
+  // What some servers want before they give a refresh token. Not on its own: no scope at all means the default ones.
+  if (Length(LScopes) > 0) and Contains(LServer.Scopes, OFFLINE_ACCESS) and not Contains(LScopes, OFFLINE_ACCESS) then
+    LScopes := LScopes + [OFFLINE_ACCESS];
 
   LSession := FAgent.Start;
   LRedirectURI := LSession.RedirectURI;
@@ -1031,7 +1258,15 @@ begin
   LSession := nil;
   CheckCancelled(ACancelled);
 
-  Result := Redeem(LServer, LClient, LCode, LRedirectURI, LPkce.Verifier, LResource.Identifier);
+  Result := Default(TToken);
+  Result.Server := LServer;
+  Result.Client := LClient;
+  Result.Resource := LResource.Identifier;
+  Result.Scopes := LScopes;
+  RequestToken(Result, 'grant_type=authorization_code&code=' + TMCPOAuthURL.Encode(LCode) +
+    '&redirect_uri=' + TMCPOAuthURL.Encode(LRedirectURI) +
+    '&code_verifier=' + TMCPOAuthURL.Encode(LPkce.Verifier), LRefused);
+  Result.LoginAt := Result.IssuedAt;
 end;
 
 class function TMCPOAuthAuthorizer.CodeOf(const AQuery, AState: string; const AServer: TServer): string;
@@ -1068,11 +1303,11 @@ begin
   end;
 end;
 
-function TMCPOAuthAuthorizer.Redeem(const AServer: TServer; const AClient: TClient;
-  const ACode, ARedirectURI, AVerifier, AResource: string): TToken;
+procedure TMCPOAuthAuthorizer.RequestToken(var AToken: TToken; const AGrant: string; out ARefused: Boolean);
 var
-  LBody, LAuthorization, LProblem, LError, LType: string;
+  LBody, LAuthorization, LProblem, LError, LType, LAccessToken: string;
   LAnswer: TJSONObject;
+  LStatus: Integer;
   LChar: Char;
   LValid: Boolean;
 
@@ -1082,27 +1317,27 @@ var
   end;
 
 begin
-  LBody := 'grant_type=authorization_code';
-  Add('code', ACode);
-  Add('redirect_uri', ARedirectURI);
-  Add('code_verifier', AVerifier);
-  Add('resource', AResource);
+  ARefused := False;
+  LBody := AGrant;
+  Add('resource', AToken.Resource);
 
   LAuthorization := '';
-  if AClient.Secret = '' then
-    Add('client_id', AClient.Id)
-  else if (Length(AServer.AuthMethods) = 0) or Contains(AServer.AuthMethods, 'client_secret_basic') then
+  if AToken.Client.Secret = '' then
+    Add('client_id', AToken.Client.Id)
+  else if (Length(AToken.Server.AuthMethods) = 0) or Contains(AToken.Server.AuthMethods, 'client_secret_basic') then
     // The default of RFC 8414 for a server that does not say
     LAuthorization := 'Basic ' + TNetEncoding.Base64String.Encode(
-      TMCPOAuthURL.Encode(AClient.Id) + ':' + TMCPOAuthURL.Encode(AClient.Secret))
+      TMCPOAuthURL.Encode(AToken.Client.Id) + ':' + TMCPOAuthURL.Encode(AToken.Client.Secret))
   else
   begin
-    Add('client_id', AClient.Id);
-    Add('client_secret', AClient.Secret);
+    Add('client_id', AToken.Client.Id);
+    Add('client_secret', AToken.Client.Secret);
   end;
 
-  LAnswer := Request(AServer.TokenEndpoint, LBody, LAuthorization, LProblem);
+  LAnswer := Request(AToken.Server.TokenEndpoint, LBody, LAuthorization, LStatus, LProblem);
   try
+    // Too many requests, a timeout, a server error: the same grant may be good later
+    ARefused := (LStatus >= 200) and (LStatus < 500) and (LStatus <> 408) and (LStatus <> 429);
     if LProblem <> '' then
     begin
       LError := '';
@@ -1118,24 +1353,28 @@ begin
         LError);
     end;
 
-    Result.AccessToken := Text(LAnswer, 'access_token');
+    LAccessToken := Text(LAnswer, 'access_token');
     LType := Text(LAnswer, 'token_type');
 
     // It goes into a header: nothing but visible characters
-    LValid := (Result.AccessToken <> '') and ((LType = '') or SameText(LType, 'Bearer'));
-    for LChar in Result.AccessToken do
+    LValid := (LAccessToken <> '') and ((LType = '') or SameText(LType, 'Bearer'));
+    for LChar in LAccessToken do
       if (LChar <= ' ') or (LChar >= #127) then
         LValid := False;
     if not LValid then
       raise EMCPAuthorizationError.Create(TMCPAuthStage.Token, SMCPAuthTokenInvalid);
 
-    Result.IssuedAt := TThread.GetTickCount64;
+    ARefused := False;
+    AToken.AccessToken := LAccessToken;
+    if Text(LAnswer, 'refresh_token') <> '' then
+      AToken.RefreshToken := Text(LAnswer, 'refresh_token');
+    AToken.IssuedAt := TThread.GetTickCount64;
     // A number, but some servers write it as a string
-    Result.Lifetime := 0;
+    AToken.Lifetime := 0;
     if Assigned(LAnswer.Values['expires_in']) then
-      Result.Lifetime := StrToInt64Def(LAnswer.Values['expires_in'].Value, 0);
-    if Result.Lifetime < 0 then
-      Result.Lifetime := 0;
+      AToken.Lifetime := StrToInt64Def(LAnswer.Values['expires_in'].Value, 0);
+    if AToken.Lifetime < 0 then
+      AToken.Lifetime := 0;
   finally
     LAnswer.Free;
   end;

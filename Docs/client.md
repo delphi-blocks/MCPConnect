@@ -157,9 +157,13 @@ begin
 - **Failures** raise `EMCPAuthorizationError`. `Stage` says where (`Discovery`, `Registration`, `Login`, `Token`), and `OAuthError` has the code of the authorization server, such as `access_denied`.
 - **What is refused**: an authorization server without PKCE (`S256`), as the specification demands; any URL that is not `https`, except between services on loopback; metadata that speaks for another resource or issuer; an answer whose `state` or `iss` does not match.
 - **`OnOpenBrowser`** opens the page some other way. On platforms other than Windows it is required.
+- **Renewal** needs nobody, as long as the authorization server gives refresh tokens: the token is renewed shortly before it expires, and when the server refuses it. The user signs in again only when the refresh token is no longer accepted. When the authorization server cannot be reached, the call raises `EMCPAuthorizationError` and the next one tries again.
+- **More scopes**: when the server answers `insufficient_scope`, the user is asked for the scopes it names, on top of those asked for before. If they do not grant them, the call raises and the token they had goes on being used. If the server still wants a scope the user has already signed in for, the call raises without opening the browser; `Logout` starts over.
+- **`Interactive := False`** renews tokens but never opens the browser, for a service or when nobody is at the screen: the call raises `EMCPHTTPStatusError` with the server's 401 or 403.
+- **`LoginInterval`** (60 seconds): a token refused that soon after a login raises instead of opening the browser again, because the configuration is wrong - usually the audience or the issuer.
 - **`Logout`** forgets the token of a server.
 
-Not there yet: refresh tokens (an expired token means signing in again), asking for more scopes, registering the client automatically, and keeping tokens between runs.
+Not there yet: registering the client automatically, and keeping tokens between runs.
 
 ### Over stdio
 

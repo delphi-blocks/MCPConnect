@@ -70,6 +70,15 @@ type
     TokenAnswer: string;
 
     /// <summary>
+    ///   The refresh token /token takes, and its answer: the next one in the array each time, the last one for good.
+    /// </summary>
+    RefreshToken: string;
+    RefreshAnswers: TArray<string>;
+    RefreshStatus: Integer;
+    Refreshes: Integer;
+    OnRefresh: TProc;
+
+    /// <summary>
     ///   What the last requests to /authorize and /token carried.
     /// </summary>
     Asked: TDictionary<string, string>;
@@ -168,6 +177,12 @@ type
     FChallenge: TMCPAuthChallenge;
     function Handle: Boolean;
     function Token: string;
+
+    /// <summary>
+    ///   Signs in for a token that lasts ALifetime seconds and comes with the refresh token "r1".
+    /// </summary>
+    procedure LoginWithRefresh(ALifetime: Integer);
+    procedure AskForScope(const AScope: string);
     procedure AssertFails(AStage: TMCPAuthStage; const AMessage: string; const AOAuthError: string = '');
   private const
     RESOURCE_DOC = '/.well-known/oauth-protected-resource/mcp';
@@ -264,7 +279,53 @@ type
     [Test]
     procedure TestRenewedInTheMeantime;
     [Test]
-    procedure TestInsufficientScopeIsNotHandled;
+    procedure TestInteractiveOff;
+    [Test]
+    procedure TestNotificationDoesNotWaitForTheUser;
+
+    // Renewing it
+    [Test]
+    procedure TestRefreshWhenExpired;
+    [Test]
+    procedure TestRefreshBeforeItExpires;
+    [Test]
+    procedure TestRefreshWhenRefused;
+    [Test]
+    procedure TestRefreshWithoutTheUser;
+    [Test]
+    procedure TestRefreshTokenRotates;
+    [Test]
+    procedure TestRefreshTokenIsKept;
+    [Test]
+    procedure TestRefreshRefused;
+    [Test]
+    procedure TestRefreshFailsForNow;
+    [Test]
+    procedure TestRefreshFailsWhileStillValid;
+    [Test]
+    procedure TestRefreshedTokenRefused;
+    [Test]
+    procedure TestRefreshWithSecret;
+    [Test]
+    procedure TestOneRefreshForManyCalls;
+    [Test]
+    procedure TestLogoutDuringRefresh;
+    [Test]
+    procedure TestOfflineAccess;
+    [Test]
+    procedure TestOfflineAccessNotOnItsOwn;
+
+    // Asking for more scopes
+    [Test]
+    procedure TestStepUp;
+    [Test]
+    procedure TestStepUpOnlyOnce;
+    [Test]
+    procedure TestStepUpRefusedByTheUser;
+    [Test]
+    procedure TestStepUpWithoutScopes;
+    [Test]
+    procedure TestStepUpIsKeptByTheNextLogin;
     [Test]
     procedure TestNotInteractive;
     [Test]
@@ -308,7 +369,7 @@ type
 implementation
 
 uses
-  System.Net.HttpClient, System.Net.URLClient,
+  System.Math, System.Net.HttpClient, System.Net.URLClient,
 
   JRPC.Core,
 
@@ -475,7 +536,22 @@ begin
   TokenAuthorization := ARequestInfo.RawHeaders.Values['Authorization'];
 
   AResponseInfo.ContentType := 'application/json';
-  if (Param('grant_type') <> 'authorization_code') or (Param('code') <> CODE) or
+  if Param('grant_type') = 'refresh_token' then
+  begin
+    Inc(Refreshes);
+    if Assigned(OnRefresh) then
+      OnRefresh();
+    if RefreshStatus <> 0 then
+      AResponseInfo.ResponseNo := RefreshStatus
+    else if (Param('refresh_token') <> RefreshToken) or (Param('resource') <> Asked['resource']) then
+    begin
+      AResponseInfo.ResponseNo := 400;
+      AResponseInfo.ContentText := '{"error":"invalid_grant"}';
+    end
+    else
+      AResponseInfo.ContentText := RefreshAnswers[Min(Refreshes, Length(RefreshAnswers)) - 1];
+  end
+  else if (Param('grant_type') <> 'authorization_code') or (Param('code') <> CODE) or
     (Param('redirect_uri') <> Asked['redirect_uri']) or (Param('resource') <> Asked['resource']) or
     (TMCPPkce.ChallengeOf(Param('code_verifier')) <> Asked['code_challenge']) then
   begin
@@ -632,6 +708,25 @@ end;
 function TMCPOAuthAuthorizerTest.Token: string;
 begin
   Result := FAuthorizer.AccessToken(FChallenge.ResourceURL, Never());
+end;
+
+procedure TMCPOAuthAuthorizerTest.LoginWithRefresh(ALifetime: Integer);
+begin
+  FAuth.TokenAnswer := Format('{"access_token":"first","token_type":"Bearer","expires_in":%d,"refresh_token":"r1"}',
+    [ALifetime]);
+  FAuth.RefreshToken := 'r1';
+  FAuth.RefreshAnswers := ['{"access_token":"renewed","token_type":"Bearer","expires_in":3600}'];
+  Assert.IsTrue(Handle);
+  Assert.AreEqual(1, FAgent.Logins);
+  FChallenge.Token := 'first';
+end;
+
+procedure TMCPOAuthAuthorizerTest.AskForScope(const AScope: string);
+begin
+  FChallenge.StatusCode := 403;
+  FChallenge.Error := 'insufficient_scope';
+  FChallenge.Scope := AScope;
+  FChallenge.Token := Token;
 end;
 
 procedure TMCPOAuthAuthorizerTest.AssertFails(AStage: TMCPAuthStage; const AMessage, AOAuthError: string);
@@ -969,12 +1064,298 @@ begin
   Assert.AreEqual(1, FAgent.Logins);
 end;
 
-procedure TMCPOAuthAuthorizerTest.TestInsufficientScopeIsNotHandled;
+procedure TMCPOAuthAuthorizerTest.TestInteractiveOff;
 begin
-  FChallenge.StatusCode := 403;
-  FChallenge.Error := 'insufficient_scope';
+  FAuthorizer.Interactive := False;
+  Assert.IsFalse(Handle);
+  AskForScope('admin');
   Assert.IsFalse(Handle);
   Assert.AreEqual(0, FAgent.Logins);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestNotificationDoesNotWaitForTheUser;
+var
+  LThread: TThread;
+  LChallenge: TMCPAuthChallenge;
+  LStart: UInt64;
+begin
+  FAgent.Delay := 1500;
+  LThread := TThread.CreateAnonymousThread(
+    procedure
+    begin
+      Handle;
+    end);
+  LThread.FreeOnTerminate := False;
+  LThread.Start;
+  try
+    while FAgent.Logins = 0 do
+      Sleep(10);
+    LChallenge := FChallenge;
+    LChallenge.Interactive := False;
+    LStart := TThread.GetTickCount64;
+    Assert.IsFalse(FAuthorizer.HandleChallenge(LChallenge, Never()));
+    Assert.IsTrue(TThread.GetTickCount64 - LStart < 1000);
+  finally
+    LThread.WaitFor;
+    LThread.Free;
+  end;
+  Assert.AreEqual('good', Token);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRefreshWhenExpired;
+begin
+  LoginWithRefresh(1);
+  Assert.AreEqual('first', Token);
+  Sleep(1100);
+  Assert.AreEqual('renewed', Token);
+  Assert.AreEqual('renewed', Token);
+
+  Assert.AreEqual(1, FAuth.Refreshes);
+  Assert.AreEqual(1, FAgent.Logins);
+  Assert.AreEqual('my-app', FAuth.Redeemed['client_id']);
+  Assert.IsFalse(FAuth.Redeemed.ContainsKey('code_verifier'));
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRefreshBeforeItExpires;
+begin
+  // Renewed in the last quarter, long before the 60 seconds would allow any use of it
+  LoginWithRefresh(4);
+  Assert.AreEqual('first', Token);
+  Sleep(3050);
+  Assert.AreEqual('renewed', Token);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRefreshWhenRefused;
+begin
+  LoginWithRefresh(3600);
+  Assert.IsTrue(Handle);
+  Assert.AreEqual('renewed', Token);
+  Assert.AreEqual(1, FAgent.Logins);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRefreshWithoutTheUser;
+begin
+  LoginWithRefresh(3600);
+  FAuthorizer.Interactive := False;
+  FChallenge.Interactive := False;
+  Assert.IsTrue(Handle);
+  Assert.AreEqual('renewed', Token);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRefreshTokenRotates;
+begin
+  LoginWithRefresh(1);
+  FAuth.RefreshAnswers := ['{"access_token":"second","expires_in":1,"refresh_token":"r2"}',
+    '{"access_token":"third","expires_in":3600}'];
+  Sleep(1100);
+  Assert.AreEqual('second', Token);
+  FAuth.RefreshToken := 'r2';
+  Sleep(1100);
+  Assert.AreEqual('third', Token);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRefreshTokenIsKept;
+begin
+  LoginWithRefresh(1);
+  FAuth.RefreshAnswers := ['{"access_token":"second","expires_in":1}', '{"access_token":"third","expires_in":3600}'];
+  Sleep(1100);
+  Assert.AreEqual('second', Token);
+  Sleep(1100);
+  Assert.AreEqual('third', Token);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRefreshRefused;
+begin
+  LoginWithRefresh(1);
+  FAuth.RefreshToken := 'revoked';
+  Sleep(1100);
+  Assert.AreEqual('', Token);
+
+  // Not tried again, and the user is asked
+  FAuth.TokenAnswer := '{"access_token":"again"}';
+  Assert.IsTrue(Handle);
+  Assert.AreEqual('again', Token);
+  Assert.AreEqual(1, FAuth.Refreshes);
+  Assert.AreEqual(2, FAgent.Logins);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRefreshFailsForNow;
+begin
+  LoginWithRefresh(1);
+  FAuth.RefreshStatus := 503;
+  Sleep(1100);
+  Assert.WillRaise(
+    procedure
+    begin
+      Token;
+    end, EMCPAuthorizationError);
+  Assert.WillRaise(
+    procedure
+    begin
+      Handle;
+    end, EMCPAuthorizationError);
+  Assert.AreEqual(1, FAgent.Logins, 'the user cannot help');
+
+  FAuth.RefreshStatus := 0;
+  Assert.AreEqual('renewed', Token);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRefreshFailsWhileStillValid;
+begin
+  LoginWithRefresh(8);
+  FAuth.RefreshStatus := 503;
+  Sleep(6050);
+  Assert.AreEqual('first', Token);
+  Assert.AreEqual('first', Token);
+  Assert.AreEqual(1, FAuth.Refreshes, 'every request would be held up');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRefreshedTokenRefused;
+begin
+  LoginWithRefresh(3600);
+  Assert.IsTrue(Handle);
+  FChallenge.Token := 'renewed';
+  FChallenge.Error := 'invalid_token';
+  // The login is recent as well: one more of either would change nothing
+  AssertFails(TMCPAuthStage.Token, 'invalid_token', 'invalid_token');
+  Assert.AreEqual(1, FAuth.Refreshes);
+
+  FAuthorizer.LoginInterval := 0;
+  Assert.IsTrue(Handle);
+  Assert.AreEqual(1, FAuth.Refreshes);
+  Assert.AreEqual(2, FAgent.Logins);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRefreshWithSecret;
+begin
+  FAuthorizer := TMCPOAuthAuthorizer.Create(FAgent);
+  FKeep := FAuthorizer;
+  FAuthorizer.AddClient(FAuth.URL, 'app', 'a:b');
+  LoginWithRefresh(3600);
+  FAuth.TokenAuthorization := '';
+  Assert.IsTrue(Handle);
+  Assert.AreEqual('Basic YXBwOmElM0Fi', FAuth.TokenAuthorization);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestOneRefreshForManyCalls;
+var
+  LThreads: array[0..4] of TThread;
+  LIndex, LGood: Integer;
+begin
+  LoginWithRefresh(1);
+  FAuth.OnRefresh :=
+    procedure
+    begin
+      Sleep(200);
+    end;
+  Sleep(1100);
+  LGood := 0;
+  for LIndex := 0 to High(LThreads) do
+  begin
+    LThreads[LIndex] := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        if Token = 'renewed' then
+          TInterlocked.Increment(LGood);
+      end);
+    LThreads[LIndex].FreeOnTerminate := False;
+    LThreads[LIndex].Start;
+  end;
+  for LIndex := 0 to High(LThreads) do
+  begin
+    LThreads[LIndex].WaitFor;
+    LThreads[LIndex].Free;
+  end;
+  Assert.AreEqual(5, LGood);
+  Assert.AreEqual(1, FAuth.Refreshes);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestLogoutDuringRefresh;
+begin
+  LoginWithRefresh(1);
+  FAuth.OnRefresh :=
+    procedure
+    begin
+      FAuthorizer.Logout(FChallenge.ResourceURL);
+    end;
+  Sleep(1100);
+  Assert.AreEqual('', Token);
+  Assert.AreEqual('', Token);
+  Assert.AreEqual(1, FAuth.Refreshes);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestOfflineAccess;
+begin
+  FAuth.Change(SERVER_DOC, '{', '{"scopes_supported":["openid","offline_access"],');
+  Handle;
+  Assert.AreEqual('read write offline_access', FAuth.Asked['scope']);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestOfflineAccessNotOnItsOwn;
+begin
+  FAuth.Change(SERVER_DOC, '{', '{"scopes_supported":["offline_access"],');
+  FAuth.Change(RESOURCE_DOC, ',"scopes_supported":["read","write"]', '');
+  Handle;
+  Assert.IsFalse(FAuth.Asked.ContainsKey('scope'));
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestStepUp;
+begin
+  Handle;
+  AskForScope('admin read');
+  FAuth.TokenAnswer := '{"access_token":"stronger"}';
+  Assert.IsTrue(Handle);
+  Assert.AreEqual('stronger', Token);
+  Assert.AreEqual('admin read write', FAuth.Asked['scope']);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestStepUpOnlyOnce;
+begin
+  Handle;
+  AskForScope('admin');
+  FAuth.TokenAnswer := '{"access_token":"no-stronger","scope":"read"}';
+  Assert.IsTrue(Handle);
+  FChallenge.Token := Token;
+  AssertFails(TMCPAuthStage.Token, 'admin', 'insufficient_scope');
+  Assert.AreEqual(2, FAgent.Logins);
+  Assert.AreEqual('no-stronger', Token);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestStepUpRefusedByTheUser;
+begin
+  Handle;
+  AskForScope('admin');
+  FAuth.Refusal := 'error=access_denied';
+  Assert.WillRaise(
+    procedure
+    begin
+      Handle;
+    end, EMCPAuthorizationError);
+  Assert.AreEqual('good', Token, 'it is still good for the rest');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestStepUpWithoutScopes;
+begin
+  Handle;
+  AskForScope('');
+  Assert.IsFalse(Handle);
+  Assert.AreEqual(1, FAgent.Logins);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestStepUpIsKeptByTheNextLogin;
+begin
+  Handle;
+  AskForScope('admin');
+  FAuth.TokenAnswer := '{"access_token":"stronger","expires_in":1}';
+  Handle;
+  Sleep(1100);
+
+  FChallenge.StatusCode := 401;
+  FChallenge.Error := 'invalid_token';
+  FChallenge.Scope := '';
+  FChallenge.Token := 'stronger';
+  Assert.IsTrue(Handle);
+  Assert.AreEqual('read write admin', FAuth.Asked['scope']);
 end;
 
 procedure TMCPOAuthAuthorizerTest.TestNotInteractive;

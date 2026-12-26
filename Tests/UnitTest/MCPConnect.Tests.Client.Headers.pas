@@ -10,7 +10,8 @@
 {******************************************************************************}
 
 /// <summary>
-///   TMCPHTTPTransport.Headers: the custom headers sent on every request, and the ones refused.
+///   TMCPHTTPTransport.Headers: the custom headers sent on every request, and the ones refused. Also what becomes of
+///   them, and of the token, when the server answers with a redirect.
 /// </summary>
 unit MCPConnect.Tests.Client.Headers;
 
@@ -28,15 +29,24 @@ uses
 
 type
   /// <summary>
-  ///   Records the headers of every request and answers it with an empty result.
+  ///   Records the headers of every request and answers it with an empty result, or with a redirect.
   /// </summary>
   THeaderRecordingServer = class
   private
     FServer: TIdHTTPServer;
     FLock: TCriticalSection;
     FRequests: TStringList;
+    FRedirectStatus: Integer;
+    FRedirectTo: string;
+    FSessionId: string;
     procedure Command(AContext: TIdContext; ARequestInfo: TIdHTTPRequestInfo;
       AResponseInfo: TIdHTTPResponseInfo);
+
+    /// <summary>
+    ///   Without it Indy answers 401 to any scheme but Basic, and the request is never recorded.
+    /// </summary>
+    procedure ParseAuthentication(AContext: TIdContext; const AAuthType, AAuthData: string;
+      var VUsername, VPassword: string; var VHandled: Boolean);
   public
     constructor Create;
     destructor Destroy; override;
@@ -53,6 +63,16 @@ type
     function LastHeaderCount(const AName: string): Integer;
 
     function RequestCount: Integer;
+
+    /// <summary>
+    ///   From now on every request is answered with AStatus and ALocation; no Location header when it is empty.
+    /// </summary>
+    procedure Redirect(AStatus: Integer; const ALocation: string);
+
+    /// <summary>
+    ///   Sent as Mcp-Session-Id with every answer when not empty.
+    /// </summary>
+    property SessionId: string read FSessionId write FSessionId;
   end;
 
   [TestFixture]
@@ -100,6 +120,50 @@ type
     procedure TestInjectionRefused;
   end;
 
+  /// <summary>
+  ///   A redirect is refused, never followed: the RTL would send the token, the custom headers and the body again to
+  ///   whatever host the answer names.
+  /// </summary>
+  [TestFixture]
+  TMCPHTTPRedirectTest = class
+  private
+    FServer: THeaderRecordingServer;
+    FTarget: THeaderRecordingServer;
+    FTransport: TMCPHTTPTransport;
+    FKeep: IInterface;
+
+    /// <summary>
+    ///   Runs ACall, which has to raise the status error of the redirect.
+    /// </summary>
+    procedure AssertNotFollowed(AStatus: Integer; const ACall: TProc);
+    procedure AssertTargetUntouched;
+  public
+    [Setup]
+    procedure Setup;
+    [TearDown]
+    procedure TearDown;
+
+    [Test]
+    [TestCase('301', '301')]
+    [TestCase('302', '302')]
+    [TestCase('303', '303')]
+    [TestCase('307', '307')]
+    [TestCase('308', '308')]
+    procedure TestRequestNotFollowed(AStatus: Integer);
+
+    [Test]
+    [TestCase('302', '302')]
+    [TestCase('307', '307')]
+    procedure TestNotificationNotFollowed(AStatus: Integer);
+
+    [Test]
+    procedure TestLegacySessionEndNotFollowed;
+    [Test]
+    procedure TestSameOriginNotFollowed;
+    [Test]
+    procedure TestRedirectWithoutLocation;
+  end;
+
 implementation
 
 uses
@@ -107,6 +171,7 @@ uses
 
 const
   REQUEST = '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}';
+  NOTIFICATION = '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}';
 
 { THeaderRecordingServer }
 
@@ -120,6 +185,7 @@ begin
   FServer := TIdHTTPServer.Create(nil);
   FServer.OnCommandGet := Command;
   FServer.OnCommandOther := Command;
+  FServer.OnParseAuthentication := ParseAuthentication;
   LBinding := FServer.Bindings.Add;
   LBinding.IP := '127.0.0.1';
   LBinding.Port := 0;
@@ -152,6 +218,17 @@ begin
     FLock.Leave;
   end;
 
+  if FSessionId <> '' then
+    AResponseInfo.CustomHeaders.Values['Mcp-Session-Id'] := FSessionId;
+
+  if FRedirectStatus <> 0 then
+  begin
+    AResponseInfo.ResponseNo := FRedirectStatus;
+    if FRedirectTo <> '' then
+      AResponseInfo.Location := FRedirectTo;
+    Exit;
+  end;
+
   LBody := TStringStream.Create('', TEncoding.UTF8);
   try
     if Assigned(ARequestInfo.PostStream) then
@@ -172,6 +249,18 @@ begin
   finally
     LBody.Free;
   end;
+end;
+
+procedure THeaderRecordingServer.ParseAuthentication(AContext: TIdContext; const AAuthType, AAuthData: string;
+  var VUsername, VPassword: string; var VHandled: Boolean);
+begin
+  VHandled := True;
+end;
+
+procedure THeaderRecordingServer.Redirect(AStatus: Integer; const ALocation: string);
+begin
+  FRedirectStatus := AStatus;
+  FRedirectTo := ALocation;
 end;
 
 function THeaderRecordingServer.RequestCount: Integer;
@@ -338,7 +427,117 @@ begin
   Assert.AreEqual(0, FServer.RequestCount);
 end;
 
+{ TMCPHTTPRedirectTest }
+
+procedure TMCPHTTPRedirectTest.Setup;
+begin
+  FServer := THeaderRecordingServer.Create;
+  // Another port is another origin
+  FTarget := THeaderRecordingServer.Create;
+
+  FTransport := TMCPHTTPTransport.Create(FServer.URL, 'secret');
+  FKeep := FTransport;
+  FTransport.Headers.Add('X-Api-Key=abc');
+end;
+
+procedure TMCPHTTPRedirectTest.TearDown;
+begin
+  FKeep := nil;
+  FTransport := nil;
+  FreeAndNil(FTarget);
+  FreeAndNil(FServer);
+end;
+
+procedure TMCPHTTPRedirectTest.AssertTargetUntouched;
+begin
+  // The credentials first: they are the reason, and the clearer failure
+  Assert.AreEqual('', FTarget.LastHeader('Authorization'), 'the token reached the target');
+  Assert.AreEqual('', FTarget.LastHeader('X-Api-Key'), 'a custom header reached the target');
+  Assert.AreEqual(0, FTarget.RequestCount, 'the redirect was followed');
+end;
+
+procedure TMCPHTTPRedirectTest.AssertNotFollowed(AStatus: Integer; const ACall: TProc);
+var
+  LStatus: Integer;
+  LMessage: string;
+begin
+  LStatus := 0;
+  LMessage := '';
+  try
+    ACall();
+  except
+    on E: EMCPHTTPStatusError do
+    begin
+      LStatus := E.StatusCode;
+      LMessage := E.Message;
+    end;
+  end;
+
+  AssertTargetUntouched;
+  Assert.AreEqual(AStatus, LStatus);
+  // Where the server wanted to send the client is what the user needs to fix the URL
+  Assert.Contains(LMessage, FTarget.URL);
+end;
+
+procedure TMCPHTTPRedirectTest.TestRequestNotFollowed(AStatus: Integer);
+begin
+  FServer.Redirect(AStatus, FTarget.URL);
+  AssertNotFollowed(AStatus,
+    procedure
+    begin
+      FTransport.SendAndReceive(REQUEST);
+    end);
+end;
+
+procedure TMCPHTTPRedirectTest.TestNotificationNotFollowed(AStatus: Integer);
+begin
+  FServer.Redirect(AStatus, FTarget.URL);
+  AssertNotFollowed(AStatus,
+    procedure
+    begin
+      FTransport.Send(NOTIFICATION);
+    end);
+end;
+
+procedure TMCPHTTPRedirectTest.TestLegacySessionEndNotFollowed;
+begin
+  FTransport.SetLegacy(True);
+  FServer.SessionId := 'session-1';
+  FTransport.SendAndReceive(REQUEST);
+  Assert.AreEqual('session-1', FTransport.LegacySessionId);
+
+  // Never raises, whatever the answer
+  FServer.Redirect(307, FTarget.URL);
+  FTransport.EndLegacySession;
+
+  Assert.AreEqual(2, FServer.RequestCount, 'the DELETE was not sent');
+  AssertTargetUntouched;
+end;
+
+procedure TMCPHTTPRedirectTest.TestSameOriginNotFollowed;
+begin
+  FServer.Redirect(307, '/mcp/');
+  Assert.WillRaise(
+    procedure
+    begin
+      FTransport.SendAndReceive(REQUEST);
+    end, EMCPHTTPStatusError);
+  Assert.AreEqual(1, FServer.RequestCount);
+end;
+
+procedure TMCPHTTPRedirectTest.TestRedirectWithoutLocation;
+begin
+  // Still a refusal, not an empty answer
+  FServer.Redirect(302, '');
+  Assert.WillRaise(
+    procedure
+    begin
+      FTransport.SendAndReceive(REQUEST);
+    end, EMCPHTTPStatusError);
+end;
+
 initialization
   TDUnitX.RegisterTestFixture(TMCPHTTPHeadersTest);
+  TDUnitX.RegisterTestFixture(TMCPHTTPRedirectTest);
 
 end.

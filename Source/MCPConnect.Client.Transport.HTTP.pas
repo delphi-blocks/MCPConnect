@@ -39,6 +39,7 @@ const
 resourcestring
   SMCPHTTPTransportError = 'HTTP request to [%s] failed: %s';
   SMCPHTTPStatusError = 'HTTP %d from [%s]: %s';
+  SMCPHTTPRedirectError = 'HTTP %d from [%s]: the server redirects to [%s], and redirects are not followed. If the address is right, use it as the URL';
   SMCPHTTPHeaderName = 'Custom header [%s] is not a valid HTTP header name';
   SMCPHTTPHeaderValue = 'Custom header [%s] has a line break or a control character in its value';
   SMCPHTTPHeaderReserved = 'Custom header [%s] is set by the transport itself and cannot be replaced';
@@ -78,6 +79,10 @@ type
   ///   A status of 300 or more is never streamed: its body is emitted at the
   ///   end only when it is a JSON-RPC message (a -32020 HeaderMismatch, a
   ///   -32022 version refusal), and anything else becomes an HTTP status error.
+  ///
+  ///   A redirect is one of those errors: it is never followed. THTTPClient
+  ///   would send the token, the custom headers and the body again to whatever
+  ///   host the answer names.
   ///
   ///   Abort cancels the call in progress, ending even a read that is waiting
   ///   on a silent server; a transport is meant to serve one long-lived stream
@@ -133,6 +138,16 @@ type
     FRequestLock: TCriticalSection;
     FRequest: IHTTPRequest;
 
+    /// <summary>
+    ///   The HTTP client of one request. Every request of the transport gets its client here, so that none follows a
+    ///   redirect.
+    /// </summary>
+    class function CreateHTTPClient(ATimeout: Cardinal): THTTPClient; static;
+
+    /// <summary>
+    ///   Raises EMCPHTTPStatusError for a status of 300 or more.
+    /// </summary>
+    procedure CheckStatus(const AResponse: IHTTPResponse);
     procedure SetCurrentRequest(const ARequest: IHTTPRequest);
     procedure ClearCurrentRequest(const ARequest: IHTTPRequest);
     function BuildHeaders(const ARequest: string): TNetHeaders;
@@ -302,7 +317,7 @@ type
 
     /// <summary>
     ///   Drops what was collected: THTTPClient rewinds the content stream
-    ///   before it retries a request (a redirect, an authentication challenge).
+    ///   before it retries a request (an authentication challenge).
     /// </summary>
     procedure Discard;
 
@@ -802,6 +817,39 @@ begin
   LEvent.ElapsedMs := AWatch.ElapsedMilliseconds;
   LEvent.Text := AText;
   FTracer.Emit(LEvent);
+end;
+
+class function TMCPHTTPTransport.CreateHTTPClient(ATimeout: Cardinal): THTTPClient;
+begin
+  Result := THTTPClient.Create;
+  try
+    Result.ConnectionTimeout := ATimeout;
+    Result.ResponseTimeout := ATimeout;
+
+    // The RTL puts the request headers back on the redirected request whatever its host is, so following one hands the
+    // token and the API keys to a server the user never named. Off for the same origin too: THTTPClient.OnRedirect,
+    // which could tell the two apart, does not exist on Delphi 11.
+    Result.HandleRedirects := False;
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+procedure TMCPHTTPTransport.CheckStatus(const AResponse: IHTTPResponse);
+var
+  LStatus: Integer;
+  LLocation: string;
+begin
+  LStatus := AResponse.StatusCode;
+  if LStatus < 300 then
+    Exit;
+
+  LLocation := AResponse.HeaderValue['Location'];
+  if (LStatus < 400) and (LLocation <> '') then
+    raise EMCPHTTPStatusError.Create(LStatus, Format(SMCPHTTPRedirectError, [LStatus, FURL, LLocation]));
+
+  raise EMCPHTTPStatusError.Create(LStatus, Format(SMCPHTTPStatusError, [LStatus, FURL, AResponse.StatusText]));
 end;
 
 procedure TMCPHTTPTransport.SetCurrentRequest(const ARequest: IHTTPRequest);
@@ -1309,10 +1357,8 @@ begin
 
   TraceSent('DELETE', '', LHeaders, LExchange, LWatch);
   try
-    LHTTP := THTTPClient.Create;
+    LHTTP := CreateHTTPClient(LTimeout);
     try
-      LHTTP.ConnectionTimeout := LTimeout;
-      LHTTP.ResponseTimeout := LTimeout;
       LResponse := LHTTP.Delete(FURL, nil, LHeaders);
       TraceResponse(LExchange, LWatch, LResponse, '');
     finally
@@ -1403,10 +1449,8 @@ begin
 
   LReceiver := TMCPHTTPReceiver.Create(LOnFrame, @FAborted);
   LSink := TMCPHTTPSink.Create(LReceiver);
-  LHTTP := THTTPClient.Create;
+  LHTTP := CreateHTTPClient(FTimeout);
   try
-    LHTTP.ConnectionTimeout := FTimeout;
-    LHTTP.ResponseTimeout := FTimeout;
     LHTTP.OnReceiveData := LReceiver.Progress;
 
     LSource := TStringStream.Create(ARequest, TEncoding.UTF8);
@@ -1491,10 +1535,8 @@ begin
     else
       LReceiver.Finish(0);
 
-    if Assigned(LResponse) and (LResponse.StatusCode >= 400) and
-      (not LReceiver.Emitted) then
-      raise EMCPHTTPStatusError.Create(LResponse.StatusCode, Format(SMCPHTTPStatusError,
-        [LResponse.StatusCode, FURL, LResponse.StatusText]));
+    if Assigned(LResponse) and not LReceiver.Emitted then
+      CheckStatus(LResponse);
   finally
     LHTTP.Free;
     LSink.Free;
@@ -1513,11 +1555,8 @@ var
   LBody: string;
 begin
   LHeaders := BuildHeaders(ARequest);
-  LHTTP := THTTPClient.Create;
+  LHTTP := CreateHTTPClient(FTimeout);
   try
-    LHTTP.ConnectionTimeout := FTimeout;
-    LHTTP.ResponseTimeout := FTimeout;
-
     LSource := TStringStream.Create(ARequest, TEncoding.UTF8);
     try
       TraceSent('POST', ARequest, LHeaders, LExchange, LWatch);
@@ -1547,9 +1586,8 @@ begin
       LSource.Free;
     end;
 
-    if Assigned(LResponse) and (LResponse.StatusCode >= 400) then
-      raise EMCPHTTPStatusError.Create(LResponse.StatusCode, Format(SMCPHTTPStatusError,
-        [LResponse.StatusCode, FURL, LResponse.StatusText]));
+    if Assigned(LResponse) then
+      CheckStatus(LResponse);
   finally
     LHTTP.Free;
   end;

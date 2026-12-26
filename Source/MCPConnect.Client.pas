@@ -143,18 +143,18 @@ type
     Legacy);
 
   /// <summary>
-  ///   An HTTP answer of 400 or more that carried no JSON-RPC message.
+  ///   Raised by a call that TMCPClient.Cancel stopped before its answer arrived.
+  /// </summary>
+  EMCPClientCancelledError = class(EJRPCClientError);
+
+  /// <summary>
+  ///   An HTTP answer of 300 or more that carried no JSON-RPC message. A redirect is one: it is never followed.
   /// </summary>
   /// <remarks>
   ///   An EJRPCClientError like any other transport failure; the status is kept so the protocol
   ///   detection can tell a server that does not know the request (400, 404, 405) from one that
   ///   refuses the caller (401, 403).
   /// </remarks>
-  /// <summary>
-  ///   Raised by a call that TMCPClient.Cancel stopped before its answer arrived.
-  /// </summary>
-  EMCPClientCancelledError = class(EJRPCClientError);
-
   EMCPHTTPStatusError = class(EJRPCClientError)
   private
     FStatusCode: Integer;

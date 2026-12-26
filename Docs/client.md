@@ -102,6 +102,8 @@ A header the transport sets itself (`Content-Type`, `Accept`, `MCP-Protocol-Vers
 
 An error status (300 or more) is never streamed: if its body is a JSON-RPC error (a `-32020` header mismatch, a `-32022` version refusal) it is raised as that error, otherwise as an HTTP status error.
 
+A redirect is never followed, not even within the same server: `THTTPClient` would send the token, the custom headers and the body again to whatever host the answer names. It raises `EMCPHTTPStatusError` with the target in the message; when the target is right, use it as the `URL`.
+
 ### Over stdio
 
 ```pascal
@@ -625,7 +627,7 @@ end;
 | Unsupported protocol version (`-32022`) | handled by `Connect`; otherwise `TMCPClientErrors.TryUnsupportedVersion(E, LData)` decodes the requested and supported versions |
 | Missing client capability (`-32021`) | `TMCPClientErrors.TryRequiredCapabilities(E, LCaps)` |
 | `input_required` with no handler | `EMCPClientInputRequiredError` with the raw `Payload` |
-| HTTP error status with no JSON-RPC body | `EMCPHTTPStatusError` (an `EJRPCClientError`) with `StatusCode` |
+| HTTP error status (a redirect included) with no JSON-RPC body | `EMCPHTTPStatusError` (an `EJRPCClientError`) with `StatusCode` |
 | Legacy server answers an unknown protocol version | `EJRPCClientError` |
 | The call was stopped by `Cancel` | `EMCPClientCancelledError` (an `EJRPCClientError`) |
 | Transport, timeout, malformed answer, endless paging | `EJRPCClientError` |

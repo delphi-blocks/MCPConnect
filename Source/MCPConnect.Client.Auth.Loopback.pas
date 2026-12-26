@@ -37,6 +37,7 @@ type
   private
     FHost: string;
     FPort: Word;
+    FLastPort: Word;
     FPath: string;
     FOnOpenBrowser: TProc<string>;
     procedure SetHost(const AValue: string);
@@ -53,8 +54,8 @@ type
     property Host: string read FHost write SetHost;
 
     /// <summary>
-    ///   0 (default) takes any free port, which an authorization server has to allow for loopback (RFC 8252). Set the
-    ///   registered one for a server that compares the port.
+    ///   0 (default) takes any free port, which an authorization server has to allow for loopback (RFC 8252), and the
+    ///   same one again for the next login if it can. Set the registered one for a server that compares the port.
     /// </summary>
     property Port: Word read FPort write FPort;
 
@@ -85,7 +86,7 @@ uses
   {$IFDEF MSWINDOWS}
   Winapi.Windows, Winapi.ShellAPI, Winapi.ActiveX,
   {$ENDIF}
-  System.Generics.Collections, System.NetEncoding,
+  System.Generics.Collections, System.NetEncoding, System.Net.URLClient,
   IdContext, IdSocketHandle, IdCustomHTTPServer, IdHTTPServer;
 
 type
@@ -162,7 +163,17 @@ end;
 
 function TMCPLoopbackLogin.Start: IMCPLoginSession;
 begin
+  // A client that registered itself did so with the port of its first login
+  if (FPort = 0) and (FLastPort <> 0) then
+  try
+    Exit(TLoopbackSession.Create(FHost, FPath, FLastPort, FOnOpenBrowser));
+  except
+    on EMCPAuthorizationError do
+      ; // Taken in the meantime: any other will do
+  end;
+
   Result := TLoopbackSession.Create(FHost, FPath, FPort, FOnOpenBrowser);
+  FLastPort := TURI.Create(Result.RedirectURI).Port;
 end;
 
 { TLoopbackSession }

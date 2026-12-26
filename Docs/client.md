@@ -144,14 +144,18 @@ var
 begin
   LAuth := TMCPOAuthAuthorizer.Create(TMCPLoopbackLogin.Create);
   LAuthorizer := LAuth;    // the interface owns it
-  // The client id the application was registered with at that authorization server
+  // The client id the application was registered with at that authorization server, if it was
   LAuth.AddClient('https://auth.example.com', 'my-client-id');
 
   LTransport := TMCPHTTPTransport.Create('https://mcp.example.com/mcp');
   LTransport.Authorizer := LAuthorizer;
 ```
 
-- **Register the application first**, as a public (native) client with the redirect URI `http://127.0.0.1/callback`. `TMCPLoopbackLogin` takes any free port; set its `Port` for an authorization server that compares the port, and `Host` for one that wants `localhost`.
+- **The client id** comes from the first of these that applies:
+  1. `AddClient`, for an application registered by hand as a public (native) client. The id is used with that authorization server only.
+  2. `ClientMetadataURL`, the `https` address of a [Client ID Metadata Document](#client-id-metadata-document) the application publishes, when the authorization server supports it.
+  3. Dynamic registration, when the authorization server has it: the client registers itself as `ClientName`. Registrations are kept in memory, so each run makes a new one.
+- **The redirect URI** is `http://127.0.0.1/callback` with a port. `TMCPLoopbackLogin` takes any free port; set its `Port` for an authorization server that compares the port, and `Host` for one that wants `localhost`.
 - **Call from a worker thread** in an application with a UI: the call that is refused waits until the user has signed in, up to `LoginTimeout` (3 minutes). `TMCPClient.Cancel` ends the wait.
 - **Connect before `Listen`**, with the same authorizer: `ListenTimeout` is too short for a person to sign in.
 - **Failures** raise `EMCPAuthorizationError`. `Stage` says where (`Discovery`, `Registration`, `Login`, `Token`), and `OAuthError` has the code of the authorization server, such as `access_denied`.
@@ -163,7 +167,24 @@ begin
 - **`LoginInterval`** (60 seconds): a token refused that soon after a login raises instead of opening the browser again, because the configuration is wrong - usually the audience or the issuer.
 - **`Logout`** forgets the token of a server.
 
-Not there yet: registering the client automatically, and keeping tokens between runs.
+Not there yet: keeping tokens and registrations between runs.
+
+##### Client ID Metadata Document
+
+A JSON file on a web site of yours, that any authorization server can read. Its address is the client id:
+
+```json
+{
+  "client_id": "https://example.com/mcp/client.json",
+  "client_name": "My Application",
+  "redirect_uris": ["http://127.0.0.1/callback"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none"
+}
+```
+
+`client_id` has to be the address of the file, to the letter. An authorization server that compares the port of the redirect URI needs a fixed one: `http://127.0.0.1:8765/callback` here, and `Port := 8765` in `TMCPLoopbackLogin`.
 
 ### Over stdio
 

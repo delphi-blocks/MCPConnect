@@ -53,9 +53,11 @@ arguments). Each section prints the typed result the client produced.
 --http URL          MCP endpoint (default http://localhost:8080/mcp)
 --stdio COMMAND     launch COMMAND and speak MCP on its stdin/stdout
 --token TOKEN       bearer token for HTTP
---login ISSUER      sign in at this authorization server
---client-id ID      the client id registered there
+--login             sign in with the browser when the server asks for it
+--client-id ID      the client id registered by hand
+--issuer URL        the authorization server --client-id belongs to
 --client-secret S   its secret, if it has one
+--client-metadata U https URL of a client metadata document
 --redirect-host H   127.0.0.1 (default) or localhost
 --redirect-port N   port of the redirect URI (default: any free one)
 --list              only list tools/resources/prompts, then stop
@@ -83,9 +85,11 @@ MCPClient.exe --listen 10
 
 `CreateAuthorizer` in `MCPClient.dpr` is all the code it takes. To see it you
 need a server protected with OAuth, such as `Demo/MCPServerOAuth`, and an
-authorization server where you can register an application:
+authorization server:
 
-1. Register a public (native) client with the redirect URI
+1. If the authorization server allows dynamic registration, there is nothing to
+   do: the client registers itself, and `--login` alone is enough. Otherwise
+   register a public (native) client with the redirect URI
    `http://127.0.0.1/callback`. If the authorization server compares the port,
    register one, e.g. `http://127.0.0.1:8765/callback`, and pass
    `--redirect-port 8765`. If it wants `localhost`, pass
@@ -104,7 +108,8 @@ authorization server where you can register an application:
 3. Run the client. `--http` has to match `OIDC_MCP_SERVER`:
 
    ```
-   MCPClient.exe --http http://localhost:8080/mcp --login https://auth.example.com --client-id my-app
+   MCPClient.exe --http http://localhost:8080/mcp --login
+   MCPClient.exe --http http://localhost:8080/mcp --login --issuer https://auth.example.com --client-id my-app
    ```
 
 The server answers the first request with 401, the browser opens the login
@@ -113,7 +118,7 @@ only, so each run signs in again. When something is wrong the demo prints the
 stage that failed, e.g. `Not authorized (Discovery): ...`.
 
 Microsoft Entra ID does not declare its PKCE support, which the client insists
-on: turn on `EnableMetadataProxy` in the server (see `Docs/oauth.md`). `--login`
+on: turn on `EnableMetadataProxy` in the server (see `Docs/oauth.md`). `--issuer`
 is then the authorization server the MCP server names in its metadata.
 
 ## MRTR

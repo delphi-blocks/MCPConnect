@@ -45,6 +45,7 @@ type
     procedure ParseAuthentication(AContext: TIdContext; const AAuthType, AAuthData: string;
       var VUsername, VPassword: string; var VHandled: Boolean);
     procedure Authorize(ARequestInfo: TIdHTTPRequestInfo; AResponseInfo: TIdHTTPResponseInfo);
+    procedure RegisterClient(ARequestInfo: TIdHTTPRequestInfo; AResponseInfo: TIdHTTPResponseInfo);
     procedure IssueToken(ARequestInfo: TIdHTTPRequestInfo; AResponseInfo: TIdHTTPResponseInfo);
   public const
     CODE = 'the-code';
@@ -75,8 +76,18 @@ type
     RefreshToken: string;
     RefreshAnswers: TArray<string>;
     RefreshStatus: Integer;
+    RefreshError: string;
     Refreshes: Integer;
     OnRefresh: TProc;
+
+    /// <summary>
+    ///   What /register was sent last, and how often. It answers with the client id "dyn-1", "dyn-2"..., with
+    ///   RegisterExtra added to the object; or with RegisterError and a 400.
+    /// </summary>
+    Registered: string;
+    Registrations: Integer;
+    RegisterExtra: string;
+    RegisterError: string;
 
     /// <summary>
     ///   What the last requests to /authorize and /token carried.
@@ -89,6 +100,7 @@ type
     destructor Destroy; override;
 
     function URL(const APath: string = ''): string;
+    procedure OfferRegistration;
 
     /// <summary>
     ///   How many requests had APath.
@@ -117,6 +129,8 @@ type
     ///   Milliseconds the user takes.
     /// </summary>
     Delay: Integer;
+    RedirectURI: string;
+    constructor Create;
     function Start: IMCPLoginSession;
   end;
 
@@ -182,6 +196,11 @@ type
     ///   Signs in for a token that lasts ALifetime seconds and comes with the refresh token "r1".
     /// </summary>
     procedure LoginWithRefresh(ALifetime: Integer);
+
+    /// <summary>
+    ///   An authorizer without a client id, and a server that registers clients.
+    /// </summary>
+    procedure UseRegistration;
     procedure AskForScope(const AScope: string);
     procedure AssertFails(AStage: TMCPAuthStage; const AMessage: string; const AOAuthError: string = '');
   private const
@@ -241,6 +260,46 @@ type
     procedure TestEndpointNotForABrowser;
     [Test]
     procedure TestNoClient;
+
+    // Getting a client id
+    [Test]
+    procedure TestRegister;
+    [Test]
+    procedure TestRegisterOnce;
+    [Test]
+    procedure TestRegisterAgainForAnotherRedirect;
+    [Test]
+    procedure TestRegisterAgainForMoreScopes;
+    [Test]
+    procedure TestRegisterAgainAfterAFailure;
+    [Test]
+    procedure TestRegistrationIsKeptWhenTheUserRefuses;
+    [Test]
+    procedure TestRegisterAgainWhenForgotten;
+    [Test]
+    procedure TestRegisterWithSecret;
+    [Test]
+    procedure TestRegisterRefused;
+    [Test]
+    procedure TestRegisterWithoutClientId;
+    [Test]
+    procedure TestRegistrationEndpointIsChecked;
+    [Test]
+    procedure TestKnownClientComesFirst;
+    [Test]
+    procedure TestMetadataURL;
+    [Test]
+    procedure TestMetadataURLNotSupported;
+    [Test]
+    procedure TestMetadataURLIsMissing;
+    [Test]
+    [TestCase('http', 'http://example.com/client.json')]
+    [TestCase('no path', 'https://example.com')]
+    [TestCase('root', 'https://example.com/')]
+    [TestCase('fragment', 'https://example.com/client.json#x')]
+    [TestCase('dots', 'https://example.com/a/../client.json')]
+    [TestCase('user', 'https://me@example.com/client.json')]
+    procedure TestMetadataURLInvalid(const AURL: string);
 
     // Answers that must not be trusted
     [Test]
@@ -354,6 +413,8 @@ type
     procedure TestHostHasToBeLoopback;
     [Test]
     procedure TestPortInUse;
+    [Test]
+    procedure TestPortIsKept;
   end;
 
   /// <summary>
@@ -363,7 +424,9 @@ type
   TMCPOAuthEndToEndTest = class
   public
     [Test]
-    procedure TestConnect;
+    [TestCase('with a client id', 'True')]
+    [TestCase('registering', 'False')]
+    procedure TestConnect(AKnown: Boolean);
   end;
 
 implementation
@@ -420,6 +483,7 @@ begin
   Asked := TDictionary<string, string>.Create;
   Redeemed := TDictionary<string, string>.Create;
 
+  RefreshError := 'invalid_grant';
   FServer := TIdHTTPServer.Create(nil);
   FServer.OnCommandGet := Command;
   FServer.OnParseAuthentication := ParseAuthentication;
@@ -451,6 +515,11 @@ end;
 function TFakeAuthServer.URL(const APath: string): string;
 begin
   Result := Format('http://127.0.0.1:%d%s', [FServer.Bindings[0].Port, APath]);
+end;
+
+procedure TFakeAuthServer.OfferRegistration;
+begin
+  Change('/.well-known/oauth-authorization-server', '{', Format('{"registration_endpoint":"%s",', [URL('/register')]));
 end;
 
 function TFakeAuthServer.Hits(const APath: string): Integer;
@@ -491,6 +560,8 @@ begin
 
     if ARequestInfo.Document = '/authorize' then
       Authorize(ARequestInfo, AResponseInfo)
+    else if ARequestInfo.Document = '/register' then
+      RegisterClient(ARequestInfo, AResponseInfo)
     else if ARequestInfo.Document = '/token' then
       IssueToken(ARequestInfo, AResponseInfo)
     else if not Documents.TryGetValue(ARequestInfo.Document, LDocument) then
@@ -521,6 +592,31 @@ begin
     ExtraAnswer);
 end;
 
+procedure TFakeAuthServer.RegisterClient(ARequestInfo: TIdHTTPRequestInfo; AResponseInfo: TIdHTTPResponseInfo);
+var
+  LBody: TStringStream;
+begin
+  LBody := TStringStream.Create('', TEncoding.UTF8);
+  try
+    ARequestInfo.PostStream.Position := 0;
+    LBody.CopyFrom(ARequestInfo.PostStream, ARequestInfo.PostStream.Size);
+    Registered := LBody.DataString;
+  finally
+    LBody.Free;
+  end;
+  Inc(Registrations);
+
+  AResponseInfo.ContentType := 'application/json';
+  if RegisterError <> '' then
+  begin
+    AResponseInfo.ResponseNo := 400;
+    AResponseInfo.ContentText := RegisterError;
+    Exit;
+  end;
+  AResponseInfo.ResponseNo := 201;
+  AResponseInfo.ContentText := Format('{"client_id":"dyn-%d"%s}', [Registrations, RegisterExtra]);
+end;
+
 procedure TFakeAuthServer.IssueToken(ARequestInfo: TIdHTTPRequestInfo; AResponseInfo: TIdHTTPResponseInfo);
 
   function Param(const AName: string): string;
@@ -546,7 +642,7 @@ begin
     else if (Param('refresh_token') <> RefreshToken) or (Param('resource') <> Asked['resource']) then
     begin
       AResponseInfo.ResponseNo := 400;
-      AResponseInfo.ContentText := '{"error":"invalid_grant"}';
+      AResponseInfo.ContentText := Format('{"error":"%s"}', [RefreshError]);
     end
     else
       AResponseInfo.ContentText := RefreshAnswers[Min(Refreshes, Length(RefreshAnswers)) - 1];
@@ -575,7 +671,7 @@ type
 
 function TFakeLoginSession.RedirectURI: string;
 begin
-  Result := 'http://127.0.0.1:9/callback';
+  Result := FAgent.RedirectURI;
 end;
 
 function TFakeLoginSession.Authorize(const AURL, AState: string; ATimeout: Cardinal;
@@ -589,6 +685,12 @@ begin
   Result := LLocation.Substring(LLocation.IndexOf('?') + 1);
   if Assigned(FAgent.Tamper) then
     Result := FAgent.Tamper(Result);
+end;
+
+constructor TFakeLoginAgent.Create;
+begin
+  inherited Create;
+  RedirectURI := 'http://127.0.0.1:9/callback';
 end;
 
 function TFakeLoginAgent.Start: IMCPLoginSession;
@@ -719,6 +821,15 @@ begin
   Assert.IsTrue(Handle);
   Assert.AreEqual(1, FAgent.Logins);
   FChallenge.Token := 'first';
+end;
+
+procedure TMCPOAuthAuthorizerTest.UseRegistration;
+begin
+  FAuthorizer := TMCPOAuthAuthorizer.Create(FAgent);
+  FKeep := FAuthorizer;
+  FAuthorizer.ClientName := 'My "App"';
+  FAuthorizer.LoginInterval := 0;
+  FAuth.OfferRegistration;
 end;
 
 procedure TMCPOAuthAuthorizerTest.AskForScope(const AScope: string);
@@ -934,6 +1045,159 @@ begin
   FKeep := FAuthorizer;
   FAuthorizer.AddClient('https://other.example.com', 'my-app');
   AssertFails(TMCPAuthStage.Registration, FAuth.URL);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRegister;
+begin
+  UseRegistration;
+  Assert.IsTrue(Handle);
+  Assert.AreEqual('dyn-1', FAuth.Asked['client_id']);
+  Assert.AreEqual('dyn-1', FAuth.Redeemed['client_id']);
+  Assert.AreEqual('{"client_name":"My \"App\"","redirect_uris":["http://127.0.0.1:9/callback"],' +
+    '"grant_types":["authorization_code","refresh_token"],"response_types":["code"],' +
+    '"token_endpoint_auth_method":"none","application_type":"native","scope":"read write"}',
+    FAuth.Registered.Replace('\/', '/'));
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRegisterOnce;
+begin
+  UseRegistration;
+  Handle;
+  FAuthorizer.Logout(FChallenge.ResourceURL);
+  Assert.IsTrue(Handle);
+  Assert.AreEqual(2, FAgent.Logins);
+  Assert.AreEqual(1, FAuth.Registrations);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRegisterAgainForAnotherRedirect;
+begin
+  UseRegistration;
+  Handle;
+  FAuthorizer.Logout(FChallenge.ResourceURL);
+  FAgent.RedirectURI := 'http://127.0.0.1:10/callback';
+  Assert.IsTrue(Handle);
+  Assert.AreEqual('dyn-2', FAuth.Asked['client_id']);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRegisterAgainForMoreScopes;
+begin
+  UseRegistration;
+  Handle;
+  AskForScope('admin');
+  Assert.IsTrue(Handle);
+  Assert.AreEqual('dyn-2', FAuth.Asked['client_id']);
+  Assert.Contains(FAuth.Registered, '"admin read write"');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRegisterAgainAfterAFailure;
+begin
+  UseRegistration;
+  FAuth.Refusal := 'error=unauthorized_client';
+  AssertFails(TMCPAuthStage.Login, 'unauthorized_client', 'unauthorized_client');
+  FAuth.Refusal := '';
+  Assert.IsTrue(Handle);
+  Assert.AreEqual(2, FAuth.Registrations);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRegistrationIsKeptWhenTheUserRefuses;
+begin
+  UseRegistration;
+  FAuth.Refusal := 'error=access_denied';
+  AssertFails(TMCPAuthStage.Login, 'access_denied', 'access_denied');
+  FAuth.Refusal := '';
+  Assert.IsTrue(Handle);
+  Assert.AreEqual(1, FAuth.Registrations);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRegisterAgainWhenForgotten;
+begin
+  UseRegistration;
+  LoginWithRefresh(3600);
+  // The refresh fails, and the login that follows starts from a new registration
+  FAuth.RefreshToken := 'none';
+  FAuth.RefreshError := 'invalid_client';
+  Assert.IsTrue(Handle);
+  Assert.AreEqual('dyn-2', FAuth.Asked['client_id']);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRegisterWithSecret;
+begin
+  UseRegistration;
+  // It asks for a method the server supports, and uses the one the server settled on
+  FAuth.Change(SERVER_DOC, '{', '{"token_endpoint_auth_methods_supported":["client_secret_basic","client_secret_post"],');
+  FAuth.RegisterExtra := ',"client_secret":"s","token_endpoint_auth_method":"client_secret_post"';
+  Assert.IsTrue(Handle);
+  Assert.Contains(FAuth.Registered, '"token_endpoint_auth_method":"client_secret_basic"');
+  Assert.AreEqual('', FAuth.TokenAuthorization);
+  Assert.AreEqual('s', FAuth.Redeemed['client_secret']);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRegisterRefused;
+begin
+  UseRegistration;
+  FAuth.RegisterError := '{"error":"invalid_redirect_uri","error_description":"no loopback here"}';
+  AssertFails(TMCPAuthStage.Registration, 'no loopback here', 'invalid_redirect_uri');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRegisterWithoutClientId;
+begin
+  UseRegistration;
+  FAuth.Change(SERVER_DOC, FAuth.URL('/register'), FAuth.URL('/empty'));
+  FAuth.Documents.Add('/empty', '{}');
+  AssertFails(TMCPAuthStage.Registration, 'without a client id');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRegistrationEndpointIsChecked;
+begin
+  UseRegistration;
+  FAuth.Change(SERVER_DOC, FAuth.URL('/register'), 'http://intranet.example.com/register');
+  AssertFails(TMCPAuthStage.Discovery, 'registration endpoint');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestKnownClientComesFirst;
+begin
+  FAuth.OfferRegistration;
+  FAuth.Change(SERVER_DOC, '{', '{"client_id_metadata_document_supported":true,');
+  FAuthorizer.ClientMetadataURL := 'https://example.com/client.json';
+  Assert.IsTrue(Handle);
+  Assert.AreEqual('my-app', FAuth.Asked['client_id']);
+  Assert.AreEqual(0, FAuth.Registrations);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestMetadataURL;
+begin
+  UseRegistration;
+  FAuth.Change(SERVER_DOC, '{', '{"client_id_metadata_document_supported":true,');
+  FAuthorizer.ClientMetadataURL := 'https://example.com/client.json';
+  Assert.IsTrue(Handle);
+  Assert.AreEqual('https://example.com/client.json', FAuth.Asked['client_id']);
+  Assert.AreEqual('https://example.com/client.json', FAuth.Redeemed['client_id']);
+  Assert.AreEqual(0, FAuth.Registrations);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestMetadataURLNotSupported;
+begin
+  UseRegistration;
+  FAuthorizer.ClientMetadataURL := 'https://example.com/client.json';
+  Assert.IsTrue(Handle);
+  Assert.AreEqual('dyn-1', FAuth.Asked['client_id']);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestMetadataURLIsMissing;
+begin
+  FAuthorizer := TMCPOAuthAuthorizer.Create(FAgent);
+  FKeep := FAuthorizer;
+  FAuth.Change(SERVER_DOC, '{', '{"client_id_metadata_document_supported":true,');
+  AssertFails(TMCPAuthStage.Registration, 'ClientMetadataURL');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestMetadataURLInvalid(const AURL: string);
+begin
+  Assert.WillRaise(
+    procedure
+    begin
+      FAuthorizer.ClientMetadataURL := AURL;
+    end, EMCPAuthorizationError);
 end;
 
 procedure TMCPOAuthAuthorizerTest.TestStateMismatch;
@@ -1548,9 +1812,27 @@ begin
   Assert.WillNotRaise(procedure begin LKeep.Start end);
 end;
 
+procedure TMCPLoopbackLoginTest.TestPortIsKept;
+var
+  LKeep: IMCPLoginAgent;
+  LFirst, LSecond: IMCPLoginSession;
+  LURI: string;
+begin
+  LKeep := TMCPLoopbackLogin.Create;
+  LFirst := LKeep.Start;
+  LURI := LFirst.RedirectURI;
+  LFirst := nil;
+  LFirst := LKeep.Start;
+  Assert.AreEqual(LURI, LFirst.RedirectURI);
+
+  // Two at once: another port rather than an error
+  LSecond := LKeep.Start;
+  Assert.AreNotEqual(LURI, LSecond.RedirectURI);
+end;
+
 { TMCPOAuthEndToEndTest }
 
-procedure TMCPOAuthEndToEndTest.TestConnect;
+procedure TMCPOAuthEndToEndTest.TestConnect(AKnown: Boolean);
 var
   LServer: TMCPIndyServer;
   LAuth: TFakeAuthServer;
@@ -1611,7 +1893,10 @@ begin
       end;
 
     LAuthorizer := TMCPOAuthAuthorizer.Create(LLogin);
-    LAuthorizer.AddClient(LAuth.URL, 'my-app');
+    if AKnown then
+      LAuthorizer.AddClient(LAuth.URL, 'my-app')
+    else
+      LAuth.OfferRegistration;
     LAuthorizer.LoginTimeout := 10000;
 
     LTransport := TMCPHTTPTransport.Create(LURL);

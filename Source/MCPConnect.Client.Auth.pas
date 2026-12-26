@@ -83,7 +83,7 @@ type
     Discovery,
 
     /// <summary>
-    ///   There is no client id for that server.
+    ///   Getting a client id for that server.
     /// </summary>
     Registration,
 
@@ -231,6 +231,15 @@ type
       Issuer: string;
       Id: string;
       Secret: string;
+
+      /// <summary>
+      ///   How the secret is sent. Empty to choose from what the server supports.
+      /// </summary>
+      AuthMethod: string;
+
+      // What a dynamic registration was made for; it is good for nothing else
+      RedirectURI: string;
+      Scopes: TArray<string>;
     end;
 
     TResource = record
@@ -243,6 +252,8 @@ type
       Issuer: string;
       AuthorizationEndpoint: string;
       TokenEndpoint: string;
+      RegistrationEndpoint: string;
+      TakesMetadataURL: Boolean;
       AuthMethods: TArray<string>;
       Scopes: TArray<string>;
       SendsIssuer: Boolean;
@@ -285,6 +296,10 @@ type
   private
     FAgent: IMCPLoginAgent;
     FClients: TArray<TClient>;
+    // From dynamic registration. Guarded by FLoginLock.
+    FRegistered: TArray<TClient>;
+    FClientName: string;
+    FClientMetadataURL: string;
     FLoginLock: TCriticalSection;
     FTokensLock: TCriticalSection;
     FTokens: TDictionary<string, TToken>;
@@ -308,11 +323,19 @@ type
     class function Printable(const AText: string): string; static;
 
     /// <summary>
+    ///   Puts what an OAuth error answer says in the place of AProblem, and returns its error code. AAnswer may be nil.
+    /// </summary>
+    class function ErrorOf(AAnswer: TJSONObject; var AProblem: string): string; static;
+
+    procedure SetClientMetadataURL(const AValue: string);
+
+    /// <summary>
     ///   Gets or, with ABody, posts to AURL. Returns the JSON object of the answer, nil when there is none; the caller
     ///   owns it. AProblem says why it is not usable: with an error status there may be both. AStatus is 0 when there
     ///   was no answer.
     /// </summary>
-    function Request(const AURL, ABody, AAuthorization: string; out AStatus: Integer; out AProblem: string): TJSONObject;
+    function Request(const AURL, ABody: string; const AHeaders: TNetHeaders; out AStatus: Integer;
+      out AProblem: string): TJSONObject;
 
     /// <summary>
     ///   Takes FLoginLock. Without AWaitForUser it gives up, and returns False, when the one who has it is waiting for
@@ -334,6 +357,23 @@ type
     function Refresh(const AResourceURL: string; const AToken: TToken): Boolean;
 
     function FindClient(const AIssuer: string; out AClient: TClient): Boolean;
+
+    /// <summary>
+    ///   The client id for AServer: the one from AddClient, the metadata URL, or a dynamic registration, in this order.
+    /// </summary>
+    function ObtainClient(const AServer: TServer; const AServerURL, ARedirectURI: string;
+      const AScopes: TArray<string>): TClient;
+
+    /// <summary>
+    ///   Dynamic registration (RFC 7591).
+    /// </summary>
+    function RegisterClient(const AServer: TServer; const ARedirectURI: string; const AScopes: TArray<string>): TClient;
+
+    /// <summary>
+    ///   Drops a registration that may be the reason of a failure, so that the next login makes a new one.
+    /// </summary>
+    procedure ForgetRegistration(const AClient: TClient);
+
     function FindResource(const AChallenge: TMCPAuthChallenge): TResource;
     function SelectIssuer(const AResource: TResource): string;
     function FindServer(const AIssuer, AServerURL: string): TServer;
@@ -359,6 +399,18 @@ type
     ///   another server. A desktop application is a public client and has no secret.
     /// </summary>
     procedure AddClient(const AIssuer, AClientId: string; const AClientSecret: string = '');
+
+    /// <summary>
+    ///   The name the user sees when asked to authorize the application, sent with a dynamic registration. The name of
+    ///   the executable by default.
+    /// </summary>
+    property ClientName: string read FClientName write FClientName;
+
+    /// <summary>
+    ///   The https URL where the application publishes its Client ID Metadata Document. It is the client id for the
+    ///   authorization servers that support this, unless AddClient knows a better one.
+    /// </summary>
+    property ClientMetadataURL: string read FClientMetadataURL write SetClientMetadataURL;
 
     /// <summary>
     ///   Forgets the token for a server: the next request signs in again. The authorization server is not told, and the
@@ -407,8 +459,14 @@ resourcestring
   SMCPAuthNoEndpoints = 'The authorization server [%s] does not publish an authorization and a token endpoint';
   SMCPAuthNoPkce = 'The authorization server [%s] does not declare support for PKCE with S256 ' +
     '(code_challenge_methods_supported), which MCP requires';
-  SMCPAuthNoClient = 'There is no client id for the authorization server [%s]: register the application there and ' +
-    'pass the id to AddClient';
+  SMCPAuthNoClient = 'There is no client id for the authorization server [%s], and it has no dynamic registration: ' +
+    'register the application there and pass the id to AddClient';
+  SMCPAuthNoClientMetadata = 'There is no client id for the authorization server [%s]. It accepts the URL of a client ' +
+    'metadata document: set ClientMetadataURL, or register the application there and pass the id to AddClient';
+  SMCPAuthMetadataURL = 'The client metadata URL [%s] cannot be used: %s';
+  SMCPAuthMetadataURLPath = 'it needs a path, and neither a fragment nor dot segments';
+  SMCPAuthRegistrationRefused = 'The authorization server [%s] refused to register the application: %s';
+  SMCPAuthRegistrationInvalid = 'it answered without a client id';
   SMCPAuthStateMismatch = 'The answer of the login does not belong to this request';
   SMCPAuthIssMissing = 'The answer of the login does not say which server it is from, though [%s] declares it would';
   SMCPAuthIssMismatch = 'The answer of the login is from another authorization server, not from [%s]. A server that ' +
@@ -701,6 +759,7 @@ begin
   FLoginTimeout := MCP_OAUTH_LOGIN_TIMEOUT;
   FRequestTimeout := MCP_OAUTH_REQUEST_TIMEOUT;
   FLoginInterval := MCP_OAUTH_LOGIN_INTERVAL;
+  FClientName := ChangeFileExt(ExtractFileName(GetModuleName(MainInstance)), '');
   FInteractive := True;
   FLoginLock := TCriticalSection.Create;
   FTokensLock := TCriticalSection.Create;
@@ -773,7 +832,43 @@ begin
       Result[LIndex] := ' ';
 end;
 
-function TMCPOAuthAuthorizer.Request(const AURL, ABody, AAuthorization: string; out AStatus: Integer;
+class function TMCPOAuthAuthorizer.ErrorOf(AAnswer: TJSONObject; var AProblem: string): string;
+begin
+  Result := '';
+  if not Assigned(AAnswer) then
+    Exit;
+
+  Result := Text(AAnswer, 'error');
+  if Text(AAnswer, 'error_description') <> '' then
+    AProblem := Text(AAnswer, 'error_description')
+  else if Result <> '' then
+    AProblem := Result;
+end;
+
+procedure TMCPOAuthAuthorizer.SetClientMetadataURL(const AValue: string);
+var
+  LProblem, LPath: string;
+begin
+  if AValue <> '' then
+  begin
+    // The authorization server reads it, so not even loopback can be plain http
+    LProblem := TMCPOAuthURL.Check(AValue, '');
+    if LProblem = SMCPAuthURLLoopback then
+      LProblem := SMCPAuthURLScheme;
+    if LProblem = '' then
+    begin
+      LPath := TURI.Create(AValue).Path + '/';
+      if (LPath = '/') or (LPath = '//') or AValue.Contains('#') or AValue.Contains('/./') or AValue.Contains('/../') then
+        LProblem := SMCPAuthMetadataURLPath;
+    end;
+    if LProblem <> '' then
+      raise EMCPAuthorizationError.Create(TMCPAuthStage.Registration,
+        Format(SMCPAuthMetadataURL, [Printable(AValue), LProblem]));
+  end;
+  FClientMetadataURL := AValue;
+end;
+
+function TMCPOAuthAuthorizer.Request(const AURL, ABody: string; const AHeaders: TNetHeaders; out AStatus: Integer;
   out AProblem: string): TJSONObject;
 var
   LHTTP: THTTPClient;
@@ -808,16 +903,13 @@ begin
         end;
       end;
 
-    LHeaders := [TNameValuePair.Create('Accept', 'application/json')];
-    if AAuthorization <> '' then
-      LHeaders := LHeaders + [TNameValuePair.Create('Authorization', AAuthorization)];
+    LHeaders := AHeaders + [TNameValuePair.Create('Accept', 'application/json')];
 
     try
       if ABody = '' then
         LResponse := LHTTP.Get(AURL, nil, LHeaders)
       else
       begin
-        LHeaders := LHeaders + [TNameValuePair.Create('Content-Type', 'application/x-www-form-urlencoded')];
         LSource := TStringStream.Create(ABody, TEncoding.UTF8);
         LResponse := LHTTP.Post(AURL, LSource, nil, LHeaders);
       end;
@@ -838,7 +930,8 @@ begin
         AProblem := SMCPAuthNotJSON;
       end;
 
-      if LResponse.StatusCode <> 200 then
+      // 201 is what a registration answers
+      if (LResponse.StatusCode <> 200) and (LResponse.StatusCode <> 201) then
         AProblem := Format('HTTP %d', [LResponse.StatusCode]);
     except
       on E: Exception do
@@ -860,6 +953,7 @@ procedure TMCPOAuthAuthorizer.AddClient(const AIssuer, AClientId, AClientSecret:
 var
   LClient: TClient;
 begin
+  LClient := Default(TClient);
   LClient.Issuer := AIssuer;
   LClient.Id := AClientId;
   LClient.Secret := AClientSecret;
@@ -877,6 +971,116 @@ begin
       Exit(True);
     end;
   Result := False;
+end;
+
+function TMCPOAuthAuthorizer.ObtainClient(const AServer: TServer; const AServerURL, ARedirectURI: string;
+  const AScopes: TArray<string>): TClient;
+var
+  LClient: TClient;
+  LScope: string;
+  LEnough: Boolean;
+begin
+  if FindClient(AServer.Issuer, Result) then
+    Exit;
+
+  if AServer.TakesMetadataURL and (FClientMetadataURL <> '') then
+  begin
+    // The one id that is good for every server: they all read it from the same place
+    Result := Default(TClient);
+    Result.Issuer := AServer.Issuer;
+    Result.Id := FClientMetadataURL;
+    Exit;
+  end;
+
+  if AServer.RegistrationEndpoint = '' then
+  begin
+    if AServer.TakesMetadataURL then
+      raise EMCPAuthorizationError.Create(TMCPAuthStage.Registration, Format(SMCPAuthNoClientMetadata, [AServer.Issuer]));
+    raise EMCPAuthorizationError.Create(TMCPAuthStage.Registration, Format(SMCPAuthNoClient, [AServer.Issuer]));
+  end;
+
+  for LClient in FRegistered do
+    if (LClient.Issuer = AServer.Issuer) and (LClient.RedirectURI = ARedirectURI) then
+    begin
+      LEnough := True;
+      for LScope in AScopes do
+        LEnough := LEnough and Contains(LClient.Scopes, LScope);
+      if LEnough then
+        Exit(LClient);
+    end;
+
+  CheckURL(AServer.RegistrationEndpoint, AServerURL, 'registration endpoint');
+  Result := RegisterClient(AServer, ARedirectURI, AScopes);
+  FRegistered := FRegistered + [Result];
+end;
+
+function TMCPOAuthAuthorizer.RegisterClient(const AServer: TServer; const ARedirectURI: string;
+  const AScopes: TArray<string>): TClient;
+var
+  LBody, LAnswer: TJSONObject;
+  LText, LMethod, LProblem, LError: string;
+  LStatus: Integer;
+begin
+  // A secret in a desktop application is not one: only for a server that insists
+  LMethod := 'none';
+  if (Length(AServer.AuthMethods) > 0) and not Contains(AServer.AuthMethods, 'none') then
+    if Contains(AServer.AuthMethods, 'client_secret_basic') then
+      LMethod := 'client_secret_basic'
+    else if Contains(AServer.AuthMethods, 'client_secret_post') then
+      LMethod := 'client_secret_post';
+
+  LBody := TJSONObject.Create;
+  try
+    LBody.AddPair('client_name', FClientName);
+    LBody.AddPair('redirect_uris', TJSONArray.Create.Add(ARedirectURI));
+    LBody.AddPair('grant_types', TJSONArray.Create.Add('authorization_code').Add('refresh_token'));
+    LBody.AddPair('response_types', TJSONArray.Create.Add('code'));
+    LBody.AddPair('token_endpoint_auth_method', LMethod);
+    // Without it an OpenID Connect server takes the client for a web application, and refuses a loopback redirect
+    LBody.AddPair('application_type', 'native');
+    if Length(AScopes) > 0 then
+      LBody.AddPair('scope', string.Join(' ', AScopes));
+    LText := LBody.ToJSON;
+  finally
+    LBody.Free;
+  end;
+
+  LAnswer := Request(AServer.RegistrationEndpoint, LText,
+    [TNameValuePair.Create('Content-Type', 'application/json')], LStatus, LProblem);
+  try
+    LError := '';
+    if LProblem <> '' then
+      LError := ErrorOf(LAnswer, LProblem)
+    else if Text(LAnswer, 'client_id') = '' then
+      LProblem := SMCPAuthRegistrationInvalid;
+    if LProblem <> '' then
+      raise EMCPAuthorizationError.Create(TMCPAuthStage.Registration,
+        Format(SMCPAuthRegistrationRefused, [AServer.Issuer, Printable(LProblem)]), LError);
+
+    Result := Default(TClient);
+    Result.Issuer := AServer.Issuer;
+    Result.Id := Text(LAnswer, 'client_id');
+    Result.RedirectURI := ARedirectURI;
+    Result.Scopes := AScopes;
+    // The server may have decided otherwise
+    Result.AuthMethod := Text(LAnswer, 'token_endpoint_auth_method');
+    if Result.AuthMethod <> 'none' then
+      Result.Secret := Text(LAnswer, 'client_secret');
+  finally
+    LAnswer.Free;
+  end;
+end;
+
+procedure TMCPOAuthAuthorizer.ForgetRegistration(const AClient: TClient);
+var
+  LClient: TClient;
+  LKept: TArray<TClient>;
+begin
+  LKept := [];
+  for LClient in FRegistered do
+    if (LClient.Issuer <> AClient.Issuer) or (LClient.Id <> AClient.Id) then
+      LKept := LKept + [LClient];
+  FRegistered := LKept;
 end;
 
 procedure TMCPOAuthAuthorizer.Logout(const AResourceURL: string);
@@ -946,6 +1150,8 @@ begin
     on E: EMCPAuthorizationError do
     begin
       LToken := AToken;
+      if E.OAuthError = 'invalid_client' then
+        ForgetRegistration(AToken.Client);
       if LRefused then
         LToken.RefreshToken := ''
       else
@@ -1101,7 +1307,7 @@ begin
   begin
     CheckURL(LURL, AChallenge.ResourceURL, 'resource metadata URL');
 
-    LDocument := Request(LURL, '', '', LStatus, LProblem);
+    LDocument := Request(LURL, '', nil, LStatus, LProblem);
     try
       if LProblem = '' then
       begin
@@ -1159,7 +1365,7 @@ begin
   LReport := [];
   for LURL in TOAuthMetadataProvider.DiscoveryUrlsFor(AIssuer) do
   begin
-    LDocument := Request(LURL, '', '', LStatus, LProblem);
+    LDocument := Request(LURL, '', nil, LStatus, LProblem);
     try
       if LProblem = '' then
       begin
@@ -1169,6 +1375,8 @@ begin
         begin
           Result.AuthorizationEndpoint := Text(LDocument, 'authorization_endpoint');
           Result.TokenEndpoint := Text(LDocument, 'token_endpoint');
+          Result.RegistrationEndpoint := Text(LDocument, 'registration_endpoint');
+          Result.TakesMetadataURL := LDocument.Values['client_id_metadata_document_supported'] is TJSONTrue;
           Result.AuthMethods := List(LDocument, 'token_endpoint_auth_methods_supported');
           Result.Scopes := List(LDocument, 'scopes_supported');
           Result.SendsIssuer := LDocument.Values['authorization_response_iss_parameter_supported'] is TJSONTrue;
@@ -1222,9 +1430,6 @@ begin
   LServer := FindServer(SelectIssuer(LResource), AChallenge.ResourceURL);
   CheckCancelled(ACancelled);
 
-  if not FindClient(LServer.Issuer, LClient) then
-    raise EMCPAuthorizationError.Create(TMCPAuthStage.Registration, Format(SMCPAuthNoClient, [LServer.Issuer]));
-
   // What the challenge asks for is what the operation needs; the metadata only says what there is
   LScopes := AChallenge.Scopes;
   if Length(LScopes) = 0 then
@@ -1240,6 +1445,8 @@ begin
 
   LSession := FAgent.Start;
   LRedirectURI := LSession.RedirectURI;
+  LClient := ObtainClient(LServer, AChallenge.ResourceURL, LRedirectURI, LScopes);
+  CheckCancelled(ACancelled);
   LPkce := TMCPPkce.New;
   LState := TMCPPkce.RandomText;
 
@@ -1254,18 +1461,29 @@ begin
   if Length(LScopes) > 0 then
     Add('scope', string.Join(' ', LScopes));
 
-  LCode := CodeOf(LSession.Authorize(LURL, LState, FLoginTimeout, ACancelled), LState, LServer);
-  LSession := nil;
-  CheckCancelled(ACancelled);
-
   Result := Default(TToken);
   Result.Server := LServer;
   Result.Client := LClient;
   Result.Resource := LResource.Identifier;
   Result.Scopes := LScopes;
-  RequestToken(Result, 'grant_type=authorization_code&code=' + TMCPOAuthURL.Encode(LCode) +
-    '&redirect_uri=' + TMCPOAuthURL.Encode(LRedirectURI) +
-    '&code_verifier=' + TMCPOAuthURL.Encode(LPkce.Verifier), LRefused);
+  try
+    LCode := CodeOf(LSession.Authorize(LURL, LState, FLoginTimeout, ACancelled), LState, LServer);
+    LSession := nil;
+    CheckCancelled(ACancelled);
+
+    RequestToken(Result, 'grant_type=authorization_code&code=' + TMCPOAuthURL.Encode(LCode) +
+      '&redirect_uri=' + TMCPOAuthURL.Encode(LRedirectURI) +
+      '&code_verifier=' + TMCPOAuthURL.Encode(LPkce.Verifier), LRefused);
+  except
+    on E: Exception do
+    begin
+      // A server that no longer knows the client says so in the browser only: here it looks like a user who never came
+      // back. A user who said no is the one case where the client is certainly good.
+      if not (E is EMCPAuthorizationError) or (EMCPAuthorizationError(E).OAuthError <> 'access_denied') then
+        ForgetRegistration(LClient);
+      raise;
+    end;
+  end;
   Result.LoginAt := Result.IssuedAt;
 end;
 
@@ -1305,7 +1523,8 @@ end;
 
 procedure TMCPOAuthAuthorizer.RequestToken(var AToken: TToken; const AGrant: string; out ARefused: Boolean);
 var
-  LBody, LAuthorization, LProblem, LError, LType, LAccessToken: string;
+  LBody, LMethod, LProblem, LError, LType, LAccessToken: string;
+  LHeaders: TNetHeaders;
   LAnswer: TJSONObject;
   LStatus: Integer;
   LChar: Char;
@@ -1321,34 +1540,33 @@ begin
   LBody := AGrant;
   Add('resource', AToken.Resource);
 
-  LAuthorization := '';
+  LMethod := AToken.Client.AuthMethod;
+  if LMethod = '' then
+    // Basic is the default of RFC 8414 for a server that does not say
+    if (Length(AToken.Server.AuthMethods) = 0) or Contains(AToken.Server.AuthMethods, 'client_secret_basic') then
+      LMethod := 'client_secret_basic'
+    else
+      LMethod := 'client_secret_post';
+
+  LHeaders := [TNameValuePair.Create('Content-Type', 'application/x-www-form-urlencoded')];
   if AToken.Client.Secret = '' then
     Add('client_id', AToken.Client.Id)
-  else if (Length(AToken.Server.AuthMethods) = 0) or Contains(AToken.Server.AuthMethods, 'client_secret_basic') then
-    // The default of RFC 8414 for a server that does not say
-    LAuthorization := 'Basic ' + TNetEncoding.Base64String.Encode(
-      TMCPOAuthURL.Encode(AToken.Client.Id) + ':' + TMCPOAuthURL.Encode(AToken.Client.Secret))
+  else if LMethod = 'client_secret_basic' then
+    LHeaders := LHeaders + [TNameValuePair.Create('Authorization', 'Basic ' + TNetEncoding.Base64String.Encode(
+      TMCPOAuthURL.Encode(AToken.Client.Id) + ':' + TMCPOAuthURL.Encode(AToken.Client.Secret)))]
   else
   begin
     Add('client_id', AToken.Client.Id);
     Add('client_secret', AToken.Client.Secret);
   end;
 
-  LAnswer := Request(AToken.Server.TokenEndpoint, LBody, LAuthorization, LStatus, LProblem);
+  LAnswer := Request(AToken.Server.TokenEndpoint, LBody, LHeaders, LStatus, LProblem);
   try
     // Too many requests, a timeout, a server error: the same grant may be good later
     ARefused := (LStatus >= 200) and (LStatus < 500) and (LStatus <> 408) and (LStatus <> 429);
     if LProblem <> '' then
     begin
-      LError := '';
-      if Assigned(LAnswer) then
-      begin
-        LError := Text(LAnswer, 'error');
-        if Text(LAnswer, 'error_description') <> '' then
-          LProblem := Text(LAnswer, 'error_description')
-        else if LError <> '' then
-          LProblem := LError;
-      end;
+      LError := ErrorOf(LAnswer, LProblem);
       raise EMCPAuthorizationError.Create(TMCPAuthStage.Token, Format(SMCPAuthTokenRefused, [Printable(LProblem)]),
         LError);
     end;

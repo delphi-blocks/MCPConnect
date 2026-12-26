@@ -24,7 +24,7 @@ program MCPClient;
 
   or against a server protected with OAuth, such as Demo/MCPServerOAuth:
 
-    MCPClient.exe --login https://auth.example.com --client-id my-app
+    MCPClient.exe --login
 
   See README.md for the options and what the default tour does.
 
@@ -65,8 +65,10 @@ type
   TDemoOptions = record
     URL: string;
     Token: string;
-    LoginIssuer: string;
+    Login: Boolean;
+    Issuer: string;
     ClientId: string;
+    ClientMetadata: string;
     ClientSecret: string;
     RedirectHost: string;
     RedirectPort: Integer;
@@ -112,7 +114,11 @@ begin
     else if (LName = '--token') or (LName = '-t') then
       Result.Token := NeedValue
     else if LName = '--login' then
-      Result.LoginIssuer := NeedValue
+      Result.Login := True
+    else if LName = '--issuer' then
+      Result.Issuer := NeedValue
+    else if LName = '--client-metadata' then
+      Result.ClientMetadata := NeedValue
     else if LName = '--client-id' then
       Result.ClientId := NeedValue
     else if LName = '--client-secret' then
@@ -150,9 +156,11 @@ begin
 
   if Result.ShowHelp then
     Exit;
-  if (Result.LoginIssuer <> '') <> (Result.ClientId <> '') then
-    raise Exception.Create('--login and --client-id go together');
-  if (Result.LoginIssuer <> '') and ((Result.Token <> '') or (Result.StdioCommand <> '')) then
+  if (Result.Issuer <> '') <> (Result.ClientId <> '') then
+    raise Exception.Create('--issuer and --client-id go together');
+  if not Result.Login and ((Result.ClientId <> '') or (Result.ClientMetadata <> '')) then
+    raise Exception.Create('--client-id and --client-metadata need --login');
+  if Result.Login and ((Result.Token <> '') or (Result.StdioCommand <> '')) then
     raise Exception.Create('--login cannot be combined with --token or --stdio');
 end;
 
@@ -168,9 +176,11 @@ begin
   Writeln('  --token TOKEN       bearer token for HTTP');
   Writeln;
   Writeln('OAuth (the browser opens when the server asks for authorization):');
-  Writeln('  --login ISSUER      sign in at this authorization server');
-  Writeln('  --client-id ID      the client id registered there');
+  Writeln('  --login             sign in; the client registers itself if the server lets it');
+  Writeln('  --client-id ID      the client id registered by hand');
+  Writeln('  --issuer URL        the authorization server --client-id belongs to');
   Writeln('  --client-secret S   its secret, if it has one');
+  Writeln('  --client-metadata U https URL of a client metadata document');
   Writeln('  --redirect-host H   127.0.0.1 (default) or localhost');
   Writeln('  --redirect-port N   port of the redirect URI (default: any free one)');
   Writeln;
@@ -191,7 +201,8 @@ begin
   Writeln('  MCPClient --call delete_task --args ''{"id":1}''');
   Writeln('  MCPClient --read text://todo/summary');
   Writeln('  MCPClient --prompt weekly-review --prompt-args ''{"focus_area":"work"}''');
-  Writeln('  MCPClient --login https://auth.example.com --client-id my-app');
+  Writeln('  MCPClient --login');
+  Writeln('  MCPClient --login --issuer https://auth.example.com --client-id my-app');
   Writeln('  MCPClient --stdio "C:\path\to\MCPServerStdio.exe"');
 end;
 
@@ -204,7 +215,7 @@ var
   LAgent: IMCPLoginAgent;
   LAuthorizer: TMCPOAuthAuthorizer;
 begin
-  if AOptions.LoginIssuer = '' then
+  if not AOptions.Login then
     Exit(nil);
 
   // Shows the login page in the browser, and waits for the answer on http://127.0.0.1:<port>/callback
@@ -217,7 +228,10 @@ begin
   // Nothing happens here: the login starts when the server answers 401
   LAuthorizer := TMCPOAuthAuthorizer.Create(LAgent);
   Result := LAuthorizer;
-  LAuthorizer.AddClient(AOptions.LoginIssuer, AOptions.ClientId, AOptions.ClientSecret);
+  LAuthorizer.ClientName := 'MCPConnect console client';
+  LAuthorizer.ClientMetadataURL := AOptions.ClientMetadata;
+  if AOptions.ClientId <> '' then
+    LAuthorizer.AddClient(AOptions.Issuer, AOptions.ClientId, AOptions.ClientSecret);
 end;
 
 function ArgsFromJSON(const AJSON: string): TJSONObject;
@@ -542,7 +556,7 @@ begin
       Writeln('Endpoint : ', LOptions.URL);
       LAuthorizer := CreateAuthorizer(LOptions);
       if Assigned(LAuthorizer) then
-        Writeln('Login    : ', LOptions.LoginIssuer, ' (the browser opens if the server asks for it)');
+        Writeln('Login    : the browser opens if the server asks for it');
 
       LHTTP := TMCPHTTPTransport.Create(LOptions.URL, LOptions.Token);
       LStreaming := LHTTP;

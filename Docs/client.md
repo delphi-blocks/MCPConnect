@@ -2,13 +2,15 @@
 
 MCPConnect is mostly about *serving* MCP, but it also ships a client: a Delphi application can connect to any MCP server that speaks the 2026-07-28 revision — or, through the legacy mode, one of the 2025 revisions — over Streamable HTTP or stdio, list and call its tools, read its resources, get its prompts, answer the questions a server asks back (MRTR), and listen for change notifications.
 
-Everything lives in five units under `Source/`:
+Everything lives in seven units under `Source/`:
 
 | Unit | What it holds |
 |---|---|
 | `MCPConnect.Client` | `TMCPClient`, the handler types, `IMCPSubscription`, `EMCPClientInputRequiredError`, `EMCPHTTPStatusError`, `TMCPClientErrors`, `IMCPLegacyTransport` |
 | `MCPConnect.Client.Transport.HTTP` | `TMCPHTTPTransport`: Streamable HTTP (POST + SSE), bearer token, custom headers, `Mcp-Param-*` headers |
 | `MCPConnect.Client.Transport.Stdio` | `TMCPStdioTransport`: launches a server process and speaks to it over stdin/stdout (Windows) |
+| `MCPConnect.Client.Auth` | `TMCPOAuthAuthorizer`: the OAuth login; `EMCPAuthorizationError`, `IMCPLoginAgent` |
+| `MCPConnect.Client.Auth.Loopback` | `TMCPLoopbackLogin`: the login page in the system browser, the answer on loopback |
 | `MCPConnect.Client.UriTemplate` | `TMCPUriTemplate`: from a resource template to a URI |
 | `MCPConnect.Client.ResultCheck` | `TMCPResultCheck`: a tool result against the `outputSchema` |
 
@@ -128,7 +130,36 @@ LTransport.Authorizer := LAuthorizer;    // an IMCPAuthorizer variable: it is re
 - One authorizer can serve several transports, from several threads. Give the one of the client to those `TransportFactory` creates.
 - `Token` and `Authorizer` together raise `EJRPCClientError`.
 
-A ready-made authorizer that does the OAuth login is not there yet.
+#### Signing in with OAuth
+
+`TMCPOAuthAuthorizer` is an authorizer that signs the user in when the server asks for it: it finds the authorization server, opens the login page in the browser, and gets the token.
+
+```pascal
+uses
+  MCPConnect.Client.Auth, MCPConnect.Client.Auth.Loopback;
+
+var
+  LAuth: TMCPOAuthAuthorizer;
+  LAuthorizer: IMCPAuthorizer;
+begin
+  LAuth := TMCPOAuthAuthorizer.Create(TMCPLoopbackLogin.Create);
+  LAuthorizer := LAuth;    // the interface owns it
+  // The client id the application was registered with at that authorization server
+  LAuth.AddClient('https://auth.example.com', 'my-client-id');
+
+  LTransport := TMCPHTTPTransport.Create('https://mcp.example.com/mcp');
+  LTransport.Authorizer := LAuthorizer;
+```
+
+- **Register the application first**, as a public (native) client with the redirect URI `http://127.0.0.1/callback`. `TMCPLoopbackLogin` takes any free port; set its `Port` for an authorization server that compares the port, and `Host` for one that wants `localhost`.
+- **Call from a worker thread** in an application with a UI: the call that is refused waits until the user has signed in, up to `LoginTimeout` (3 minutes). `TMCPClient.Cancel` ends the wait.
+- **Connect before `Listen`**, with the same authorizer: `ListenTimeout` is too short for a person to sign in.
+- **Failures** raise `EMCPAuthorizationError`. `Stage` says where (`Discovery`, `Registration`, `Login`, `Token`), and `OAuthError` has the code of the authorization server, such as `access_denied`.
+- **What is refused**: an authorization server without PKCE (`S256`), as the specification demands; any URL that is not `https`, except between services on loopback; metadata that speaks for another resource or issuer; an answer whose `state` or `iss` does not match.
+- **`OnOpenBrowser`** opens the page some other way. On platforms other than Windows it is required.
+- **`Logout`** forgets the token of a server.
+
+Not there yet: refresh tokens (an expired token means signing in again), asking for more scopes, registering the client automatically, and keeping tokens between runs.
 
 ### Over stdio
 
@@ -654,6 +685,7 @@ end;
 | Missing client capability (`-32021`) | `TMCPClientErrors.TryRequiredCapabilities(E, LCaps)` |
 | `input_required` with no handler | `EMCPClientInputRequiredError` with the raw `Payload` |
 | HTTP error status (a redirect included) with no JSON-RPC body | `EMCPHTTPStatusError` (an `EJRPCClientError`) with `StatusCode` |
+| The OAuth login failed | `EMCPAuthorizationError` (an `EJRPCClientError`) with `Stage` and `OAuthError` |
 | Legacy server answers an unknown protocol version | `EJRPCClientError` |
 | The call was stopped by `Cancel` | `EMCPClientCancelledError` (an `EJRPCClientError`) |
 | Transport, timeout, malformed answer, endless paging | `EJRPCClientError` |

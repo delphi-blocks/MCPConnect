@@ -163,6 +163,8 @@
         <DCCReference Include="..\..\Source\MCPConnect.Client.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.Transport.HTTP.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.ResultCheck.pas"/>
+        <DCCReference Include="..\..\Source\MCPConnect.Client.Auth.pas"/>
+        <DCCReference Include="..\..\Source\MCPConnect.Client.Auth.Loopback.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.UriTemplate.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.Transport.Stdio.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Transport.Stdio.pas"/>
@@ -239,6 +241,7 @@
         <DCCReference Include="MCPConnect.Tests.Client.Legacy.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.Stdio.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.Headers.pas"/>
+        <DCCReference Include="MCPConnect.Tests.Client.OAuth.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.Auth.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.Cancel.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.Listener.pas"/>

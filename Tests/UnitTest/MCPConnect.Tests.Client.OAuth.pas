@@ -1,0 +1,1267 @@
+{******************************************************************************}
+{                                                                              }
+{  Delphi MCP Connect Library                                                  }
+{                                                                              }
+{  Copyright (c) Paolo Rossi <dev@paolorossi.net>                              }
+{  All rights reserved.                                                        }
+{                                                                              }
+{  https://github.com/delphi-blocks/MCPConnect                                 }
+{                                                                              }
+{******************************************************************************}
+
+/// <summary>
+///   TMCPOAuthAuthorizer and TMCPLoopbackLogin against an authorization server that checks what it is sent, and that can
+///   be made to misbehave.
+/// </summary>
+unit MCPConnect.Tests.Client.OAuth;
+
+interface
+
+{$SCOPEDENUMS ON}
+
+uses
+  System.SysUtils, System.Classes, System.SyncObjs, System.JSON, System.Generics.Collections,
+
+  DUnitX.TestFramework,
+
+  IdSocketHandle, IdContext, IdCustomHTTPServer, IdHTTPServer,
+
+  MCPConnect.Transport.Indy,
+  MCPConnect.Client,
+  MCPConnect.Client.Auth,
+  MCPConnect.Client.Auth.Loopback,
+  MCPConnect.Client.Transport.HTTP;
+
+type
+  /// <summary>
+  ///   An authorization server, and the metadata of a resource at /mcp, on one loopback port.
+  /// </summary>
+  TFakeAuthServer = class
+  private
+    FServer: TIdHTTPServer;
+    FLock: TCriticalSection;
+    FPaths: TStringList;
+    procedure Command(AContext: TIdContext; ARequestInfo: TIdHTTPRequestInfo; AResponseInfo: TIdHTTPResponseInfo);
+    procedure ParseAuthentication(AContext: TIdContext; const AAuthType, AAuthData: string;
+      var VUsername, VPassword: string; var VHandled: Boolean);
+    procedure Authorize(ARequestInfo: TIdHTTPRequestInfo; AResponseInfo: TIdHTTPResponseInfo);
+    procedure IssueToken(ARequestInfo: TIdHTTPRequestInfo; AResponseInfo: TIdHTTPResponseInfo);
+  public const
+    CODE = 'the-code';
+  public
+    /// <summary>
+    ///   Path to document. A value of "-> URL" is a redirect.
+    /// </summary>
+    Documents: TDictionary<string, string>;
+
+    /// <summary>
+    ///   Added to the redirect of /authorize, after code and state.
+    /// </summary>
+    ExtraAnswer: string;
+
+    /// <summary>
+    ///   Sent instead of the code when not empty: "error=...".
+    /// </summary>
+    Refusal: string;
+
+    /// <summary>
+    ///   The answer of /token when the request is right.
+    /// </summary>
+    TokenAnswer: string;
+
+    /// <summary>
+    ///   What the last requests to /authorize and /token carried.
+    /// </summary>
+    Asked: TDictionary<string, string>;
+    Redeemed: TDictionary<string, string>;
+    TokenAuthorization: string;
+
+    constructor Create;
+    destructor Destroy; override;
+
+    function URL(const APath: string = ''): string;
+
+    /// <summary>
+    ///   How many requests had APath.
+    /// </summary>
+    function Hits(const APath: string): Integer;
+
+    /// <summary>
+    ///   Replaces ACut with APaste in the document at APath.
+    /// </summary>
+    procedure Change(const APath, ACut, APaste: string);
+  end;
+
+  /// <summary>
+  ///   A user who agrees at once: follows the login page as far as the redirect, without a browser.
+  /// </summary>
+  TFakeLoginAgent = class(TInterfacedObject, IMCPLoginAgent)
+  public
+    Logins: Integer;
+
+    /// <summary>
+    ///   Changes the query that comes back.
+    /// </summary>
+    Tamper: TFunc<string, string>;
+
+    /// <summary>
+    ///   Milliseconds the user takes.
+    /// </summary>
+    Delay: Integer;
+    function Start: IMCPLoginSession;
+  end;
+
+  [TestFixture]
+  TMCPOAuthURLTest = class
+  public
+    [Test]
+    [TestCase('https', 'https://auth.example.com/authorize?x=1,https://mcp.example.com/mcp')]
+    [TestCase('loopback', 'http://127.0.0.1:81/a,http://localhost:80/mcp')]
+    [TestCase('ipv6', 'http://[::1]:81/a,http://127.0.0.1/mcp')]
+    procedure TestAccepted(const AURL, AServer: string);
+
+    [Test]
+    [TestCase('http', 'http://auth.example.com/a,https://mcp.example.com/mcp')]
+    [TestCase('loopback for a remote server', 'http://127.0.0.1/a,https://mcp.example.com/mcp')]
+    [TestCase('not quite loopback', 'http://127.0.0.1.example.com/a,http://127.0.0.1/mcp')]
+    [TestCase('file', 'file:///c:/windows/notepad.exe,http://127.0.0.1/mcp')]
+    [TestCase('program', 'calc.exe,http://127.0.0.1/mcp')]
+    [TestCase('javascript', 'javascript:alert(1),http://127.0.0.1/mcp')]
+    [TestCase('quote', 'https://auth.example.com/" --flag,https://mcp.example.com/mcp')]
+    [TestCase('user', 'https://user:pw@auth.example.com/a,https://mcp.example.com/mcp')]
+    [TestCase('empty', ',https://mcp.example.com/mcp')]
+    procedure TestRefused(const AURL, AServer: string);
+
+    [Test]
+    [TestCase('same', 'https://a.example.com/mcp,https://a.example.com/mcp,True')]
+    [TestCase('origin', 'https://a.example.com,https://a.example.com/mcp,True')]
+    [TestCase('origin with slash', 'https://A.example.com:443/,https://a.example.com/mcp,True')]
+    [TestCase('parent', 'https://a.example.com/api,https://a.example.com/api/mcp,True')]
+    [TestCase('half a segment', 'https://a.example.com/ap,https://a.example.com/api,False')]
+    [TestCase('child', 'https://a.example.com/api/mcp,https://a.example.com/api,False')]
+    [TestCase('host', 'https://b.example.com/mcp,https://a.example.com/mcp,False')]
+    [TestCase('port', 'https://a.example.com:8443/mcp,https://a.example.com/mcp,False')]
+    [TestCase('scheme', 'http://a.example.com/mcp,https://a.example.com/mcp,False')]
+    [TestCase('fragment', 'https://a.example.com/mcp#x,https://a.example.com/mcp,False')]
+    [TestCase('empty', ',https://a.example.com/mcp,False')]
+    procedure TestCovers(const AResource, AServer: string; AExpected: Boolean);
+
+    [Test]
+    procedure TestResourceMetadataURLs;
+    [Test]
+    procedure TestQueryRoundTrip;
+    [Test]
+    procedure TestQueryMalformed;
+    [Test]
+    procedure TestPkceOfTheRFC;
+    [Test]
+    procedure TestPkceIsNew;
+  end;
+
+  [TestFixture]
+  TMCPOAuthAuthorizerTest = class
+  private
+    FAuth: TFakeAuthServer;
+    FAgent: TFakeLoginAgent;
+    FAuthorizer: TMCPOAuthAuthorizer;
+    FKeep: IMCPAuthorizer;
+    FChallenge: TMCPAuthChallenge;
+    function Handle: Boolean;
+    function Token: string;
+    procedure AssertFails(AStage: TMCPAuthStage; const AMessage: string; const AOAuthError: string = '');
+  private const
+    RESOURCE_DOC = '/.well-known/oauth-protected-resource/mcp';
+    SERVER_DOC = '/.well-known/oauth-authorization-server';
+  public
+    [Setup]
+    procedure Setup;
+    [TearDown]
+    procedure TearDown;
+
+    [Test]
+    procedure TestLogin;
+    [Test]
+    procedure TestScopesOfTheChallenge;
+    [Test]
+    procedure TestNoScopes;
+    [Test]
+    procedure TestResourceMetadataOfTheChallenge;
+    [Test]
+    procedure TestResourceMetadataAtTheRoot;
+    [Test]
+    procedure TestOpenIDDiscovery;
+    [Test]
+    procedure TestIssuerTrailingSlash;
+    [Test]
+    procedure TestServerWithAClientIsPreferred;
+    [Test]
+    procedure TestSelectServer;
+    [Test]
+    procedure TestSelectServerNotListed;
+    [Test]
+    procedure TestClientSecretBasic;
+    [Test]
+    procedure TestClientSecretPost;
+
+    // Discovery that must not be trusted
+    [Test]
+    procedure TestNoResourceMetadata;
+    [Test]
+    procedure TestResourceMetadataRedirected;
+    [Test]
+    procedure TestResourceMetadataTooLarge;
+    [Test]
+    procedure TestOtherResource;
+    [Test]
+    procedure TestNoAuthorizationServers;
+    [Test]
+    procedure TestIssuerMismatch;
+    [Test]
+    procedure TestServerMetadataRedirected;
+    [Test]
+    procedure TestNoPkce;
+    [Test]
+    procedure TestPlainPkceOnly;
+    [Test]
+    procedure TestEndpointNotForABrowser;
+    [Test]
+    procedure TestNoClient;
+
+    // Answers that must not be trusted
+    [Test]
+    procedure TestStateMismatch;
+    [Test]
+    procedure TestIssAccepted;
+    [Test]
+    procedure TestIssMismatch;
+    [Test]
+    procedure TestIssMissing;
+    [Test]
+    procedure TestIssIsComparedExactly;
+    [Test]
+    procedure TestUserRefuses;
+    [Test]
+    procedure TestErrorOfAnotherServerIsNotShown;
+    [Test]
+    procedure TestNoCode;
+
+    // The token
+    [Test]
+    procedure TestTokenRefused;
+    [Test]
+    [TestCase('no token', '{"token_type":"Bearer"}', '|')]
+    [TestCase('another type', '{"access_token":"t","token_type":"DPoP"}', '|')]
+    [TestCase('line break', '{"access_token":"t\r\nX-Evil: 1","token_type":"Bearer"}', '|')]
+    procedure TestTokenUnusable(const AAnswer: string);
+    [Test]
+    procedure TestTokenExpires;
+    [Test]
+    procedure TestTokenIsForOneServer;
+    [Test]
+    procedure TestLogout;
+    [Test]
+    procedure TestFreshTokenRejected;
+    [Test]
+    procedure TestRenewedInTheMeantime;
+    [Test]
+    procedure TestInsufficientScopeIsNotHandled;
+    [Test]
+    procedure TestNotInteractive;
+    [Test]
+    procedure TestCancelled;
+    [Test]
+    procedure TestOneLoginForManyCalls;
+  end;
+
+  [TestFixture]
+  TMCPLoopbackLoginTest = class
+  private
+    FQuery: string;
+    function Answer(const ALogin: TMCPLoopbackLogin; const AVisit: TProc<string>; ATimeout: Cardinal = 5000): string;
+  public
+    [Test]
+    procedure TestAnswer;
+    [Test]
+    procedure TestStrangersAreIgnored;
+    [Test]
+    procedure TestTimeout;
+    [Test]
+    procedure TestCancel;
+    [Test]
+    procedure TestRedirectURI;
+    [Test]
+    procedure TestHostHasToBeLoopback;
+    [Test]
+    procedure TestPortInUse;
+  end;
+
+  /// <summary>
+  ///   Everything together: TMCPClient, the loopback login, and a protected server of this library.
+  /// </summary>
+  [TestFixture]
+  TMCPOAuthEndToEndTest = class
+  public
+    [Test]
+    procedure TestConnect;
+  end;
+
+implementation
+
+uses
+  System.Net.HttpClient, System.Net.URLClient,
+
+  JRPC.Core,
+
+  MCPConnect.Configuration.MCP,
+  MCPConnect.Configuration.Auth,
+  MCPConnect.MCP.Types.Tools,
+  MCPConnect.Tests.Client,
+  MCPConnect.Tests.Transport.OAuth;
+
+function Never: TMCPCancelCheck;
+begin
+  Result :=
+    function: Boolean
+    begin
+      Result := False;
+    end;
+end;
+
+/// <summary>
+///   GETs AURL without following a redirect; returns the status, and the Location in ALocation.
+/// </summary>
+function Visit(const AURL: string; out ALocation: string): Integer;
+var
+  LHTTP: THTTPClient;
+  LResponse: IHTTPResponse;
+begin
+  LHTTP := THTTPClient.Create;
+  try
+    LHTTP.HandleRedirects := False;
+    LResponse := LHTTP.Get(AURL);
+    ALocation := LResponse.HeaderValue['Location'];
+    Result := LResponse.StatusCode;
+  finally
+    LHTTP.Free;
+  end;
+end;
+
+{ TFakeAuthServer }
+
+constructor TFakeAuthServer.Create;
+var
+  LBinding: TIdSocketHandle;
+begin
+  inherited Create;
+  FLock := TCriticalSection.Create;
+  FPaths := TStringList.Create;
+  Documents := TDictionary<string, string>.Create;
+  Asked := TDictionary<string, string>.Create;
+  Redeemed := TDictionary<string, string>.Create;
+
+  FServer := TIdHTTPServer.Create(nil);
+  FServer.OnCommandGet := Command;
+  FServer.OnParseAuthentication := ParseAuthentication;
+  LBinding := FServer.Bindings.Add;
+  LBinding.IP := '127.0.0.1';
+  LBinding.Port := 0;
+  FServer.Active := True;
+
+  TokenAnswer := '{"access_token":"good","token_type":"Bearer","expires_in":3600}';
+  Documents.Add('/.well-known/oauth-protected-resource/mcp',
+    Format('{"resource":"%s","authorization_servers":["%s"],"scopes_supported":["read","write"]}', [URL('/mcp'), URL]));
+  Documents.Add('/.well-known/oauth-authorization-server',
+    Format('{"issuer":"%s","authorization_endpoint":"%0:s/authorize","token_endpoint":"%0:s/token",' +
+      '"code_challenge_methods_supported":["S256"]}', [URL]));
+end;
+
+destructor TFakeAuthServer.Destroy;
+begin
+  FServer.Active := False;
+  FServer.Free;
+  Redeemed.Free;
+  Asked.Free;
+  Documents.Free;
+  FPaths.Free;
+  FLock.Free;
+  inherited;
+end;
+
+function TFakeAuthServer.URL(const APath: string): string;
+begin
+  Result := Format('http://127.0.0.1:%d%s', [FServer.Bindings[0].Port, APath]);
+end;
+
+function TFakeAuthServer.Hits(const APath: string): Integer;
+var
+  LPath: string;
+begin
+  Result := 0;
+  FLock.Enter;
+  try
+    for LPath in FPaths do
+      if LPath = APath then
+        Inc(Result);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TFakeAuthServer.Change(const APath, ACut, APaste: string);
+begin
+  Assert.Contains(Documents[APath], ACut);
+  Documents[APath] := Documents[APath].Replace(ACut, APaste);
+end;
+
+procedure TFakeAuthServer.ParseAuthentication(AContext: TIdContext; const AAuthType, AAuthData: string;
+  var VUsername, VPassword: string; var VHandled: Boolean);
+begin
+  VHandled := True;
+end;
+
+procedure TFakeAuthServer.Command(AContext: TIdContext; ARequestInfo: TIdHTTPRequestInfo;
+  AResponseInfo: TIdHTTPResponseInfo);
+var
+  LDocument: string;
+begin
+  FLock.Enter;
+  try
+    FPaths.Add(ARequestInfo.Document);
+
+    if ARequestInfo.Document = '/authorize' then
+      Authorize(ARequestInfo, AResponseInfo)
+    else if ARequestInfo.Document = '/token' then
+      IssueToken(ARequestInfo, AResponseInfo)
+    else if not Documents.TryGetValue(ARequestInfo.Document, LDocument) then
+      AResponseInfo.ResponseNo := 404
+    else if LDocument.StartsWith('-> ') then
+      AResponseInfo.Redirect(LDocument.Substring(3))
+    else
+    begin
+      AResponseInfo.ContentType := 'application/json';
+      AResponseInfo.ContentText := LDocument;
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TFakeAuthServer.Authorize(ARequestInfo: TIdHTTPRequestInfo; AResponseInfo: TIdHTTPResponseInfo);
+var
+  LAnswer: string;
+begin
+  Asked.Free;
+  Asked := TMCPOAuthURL.ParseQuery(ARequestInfo.QueryParams);
+
+  LAnswer := 'code=' + CODE;
+  if Refusal <> '' then
+    LAnswer := Refusal;
+  AResponseInfo.Redirect(Asked['redirect_uri'] + '?' + LAnswer + '&state=' + TMCPOAuthURL.Encode(Asked['state']) +
+    ExtraAnswer);
+end;
+
+procedure TFakeAuthServer.IssueToken(ARequestInfo: TIdHTTPRequestInfo; AResponseInfo: TIdHTTPResponseInfo);
+
+  function Param(const AName: string): string;
+  begin
+    if not Redeemed.TryGetValue(AName, Result) then
+      Result := '';
+  end;
+
+begin
+  // Indy has read the body of a form already: there is no PostStream
+  Redeemed.Free;
+  Redeemed := TMCPOAuthURL.ParseQuery(ARequestInfo.FormParams);
+  TokenAuthorization := ARequestInfo.RawHeaders.Values['Authorization'];
+
+  AResponseInfo.ContentType := 'application/json';
+  if (Param('grant_type') <> 'authorization_code') or (Param('code') <> CODE) or
+    (Param('redirect_uri') <> Asked['redirect_uri']) or (Param('resource') <> Asked['resource']) or
+    (TMCPPkce.ChallengeOf(Param('code_verifier')) <> Asked['code_challenge']) then
+  begin
+    AResponseInfo.ResponseNo := 400;
+    AResponseInfo.ContentText := '{"error":"invalid_grant","error_description":"the code does not match"}';
+  end
+  else
+    AResponseInfo.ContentText := TokenAnswer;
+end;
+
+{ TFakeLoginAgent }
+
+type
+  TFakeLoginSession = class(TInterfacedObject, IMCPLoginSession)
+  private
+    FAgent: TFakeLoginAgent;
+  public
+    function RedirectURI: string;
+    function Authorize(const AURL, AState: string; ATimeout: Cardinal; const ACancelled: TMCPCancelCheck): string;
+  end;
+
+function TFakeLoginSession.RedirectURI: string;
+begin
+  Result := 'http://127.0.0.1:9/callback';
+end;
+
+function TFakeLoginSession.Authorize(const AURL, AState: string; ATimeout: Cardinal;
+  const ACancelled: TMCPCancelCheck): string;
+var
+  LLocation: string;
+begin
+  TInterlocked.Increment(FAgent.Logins);
+  Sleep(FAgent.Delay);
+  Visit(AURL, LLocation);
+  Result := LLocation.Substring(LLocation.IndexOf('?') + 1);
+  if Assigned(FAgent.Tamper) then
+    Result := FAgent.Tamper(Result);
+end;
+
+function TFakeLoginAgent.Start: IMCPLoginSession;
+var
+  LSession: TFakeLoginSession;
+begin
+  LSession := TFakeLoginSession.Create;
+  LSession.FAgent := Self;
+  Result := LSession;
+end;
+
+{ TMCPOAuthURLTest }
+
+procedure TMCPOAuthURLTest.TestAccepted(const AURL, AServer: string);
+begin
+  Assert.AreEqual('', TMCPOAuthURL.Check(AURL, AServer));
+end;
+
+procedure TMCPOAuthURLTest.TestRefused(const AURL, AServer: string);
+begin
+  Assert.AreNotEqual('', TMCPOAuthURL.Check(AURL, AServer));
+end;
+
+procedure TMCPOAuthURLTest.TestCovers(const AResource, AServer: string; AExpected: Boolean);
+begin
+  Assert.AreEqual(AExpected, TMCPOAuthURL.Covers(AResource, AServer));
+end;
+
+procedure TMCPOAuthURLTest.TestResourceMetadataURLs;
+begin
+  Assert.AreEqual('https://a.example.com/.well-known/oauth-protected-resource/public/mcp|' +
+    'https://a.example.com/.well-known/oauth-protected-resource',
+    string.Join('|', TMCPOAuthURL.ResourceMetadataURLs('https://a.example.com/public/mcp?x=/1')));
+  Assert.AreEqual('https://a.example.com:8443/.well-known/oauth-protected-resource',
+    string.Join('|', TMCPOAuthURL.ResourceMetadataURLs('https://a.example.com:8443')));
+end;
+
+procedure TMCPOAuthURLTest.TestQueryRoundTrip;
+var
+  LParams: TDictionary<string, string>;
+  LValue: string;
+begin
+  LValue := 'a b&c=d%/+?' + #$00E8 + #$20AC;
+  Assert.AreEqual('a%20b%2B~', TMCPOAuthURL.Encode('a b+~'));
+
+  LParams := TMCPOAuthURL.ParseQuery('x=' + TMCPOAuthURL.Encode(LValue) + '&y=1+2&y=3&z');
+  try
+    Assert.AreEqual(LValue, LParams['x']);
+    Assert.AreEqual('1 2', LParams['y']);
+    Assert.AreEqual('', LParams['z']);
+  finally
+    LParams.Free;
+  end;
+end;
+
+procedure TMCPOAuthURLTest.TestQueryMalformed;
+var
+  LParams: TDictionary<string, string>;
+begin
+  LParams := TMCPOAuthURL.ParseQuery('a=%zz&b=%4&c=%&&=x&d=%FF');
+  try
+    Assert.AreEqual('%zz', LParams['a']);
+    Assert.AreEqual('%4', LParams['b']);
+    Assert.AreEqual('%', LParams['c']);
+  finally
+    LParams.Free;
+  end;
+end;
+
+procedure TMCPOAuthURLTest.TestPkceOfTheRFC;
+begin
+  // RFC 7636, appendix B
+  Assert.AreEqual('E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+    TMCPPkce.ChallengeOf('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'));
+end;
+
+procedure TMCPOAuthURLTest.TestPkceIsNew;
+var
+  LFirst, LSecond: TMCPPkce;
+begin
+  LFirst := TMCPPkce.New;
+  LSecond := TMCPPkce.New;
+  Assert.AreEqual(43, LFirst.Verifier.Length);
+  Assert.AreNotEqual(LFirst.Verifier, LSecond.Verifier);
+  Assert.AreEqual(TMCPPkce.ChallengeOf(LFirst.Verifier), LFirst.Challenge);
+end;
+
+{ TMCPOAuthAuthorizerTest }
+
+procedure TMCPOAuthAuthorizerTest.Setup;
+begin
+  FAuth := TFakeAuthServer.Create;
+  FAgent := TFakeLoginAgent.Create;
+  FAuthorizer := TMCPOAuthAuthorizer.Create(FAgent);
+  FKeep := FAuthorizer;
+  FAuthorizer.AddClient(FAuth.URL, 'my-app');
+
+  FChallenge := Default(TMCPAuthChallenge);
+  FChallenge.StatusCode := 401;
+  FChallenge.ResourceURL := FAuth.URL('/mcp');
+  FChallenge.Interactive := True;
+end;
+
+procedure TMCPOAuthAuthorizerTest.TearDown;
+begin
+  FAuthorizer := nil;
+  FKeep := nil;
+  FAgent := nil;
+  FreeAndNil(FAuth);
+end;
+
+function TMCPOAuthAuthorizerTest.Handle: Boolean;
+begin
+  Result := FAuthorizer.HandleChallenge(FChallenge, Never());
+end;
+
+function TMCPOAuthAuthorizerTest.Token: string;
+begin
+  Result := FAuthorizer.AccessToken(FChallenge.ResourceURL, Never());
+end;
+
+procedure TMCPOAuthAuthorizerTest.AssertFails(AStage: TMCPAuthStage; const AMessage, AOAuthError: string);
+begin
+  try
+    Handle;
+  except
+    on E: EMCPAuthorizationError do
+    begin
+      Assert.AreEqual(AStage, E.Stage, E.Message);
+      Assert.Contains(E.Message, AMessage);
+      Assert.AreEqual(AOAuthError, E.OAuthError);
+      if AStage < TMCPAuthStage.Token then
+        Assert.AreEqual(0, FAuth.Hits('/token'), 'the code was sent all the same');
+      if AStage < TMCPAuthStage.Login then
+        Assert.AreEqual(0, FAgent.Logins, 'the user was asked all the same');
+      Exit;
+    end;
+  end;
+  Assert.Fail('no EMCPAuthorizationError');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestLogin;
+begin
+  Assert.AreEqual('', Token);
+  Assert.IsTrue(Handle);
+  Assert.AreEqual('good', Token);
+
+  Assert.AreEqual('code', FAuth.Asked['response_type']);
+  Assert.AreEqual('my-app', FAuth.Asked['client_id']);
+  Assert.AreEqual('S256', FAuth.Asked['code_challenge_method']);
+  Assert.AreEqual(FAuth.URL('/mcp'), FAuth.Asked['resource']);
+  Assert.AreEqual('read write', FAuth.Asked['scope']);
+  Assert.AreEqual('my-app', FAuth.Redeemed['client_id']);
+  Assert.AreEqual('', FAuth.TokenAuthorization);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestScopesOfTheChallenge;
+begin
+  FChallenge.Scope := 'admin';
+  Handle;
+  Assert.AreEqual('admin', FAuth.Asked['scope']);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestNoScopes;
+begin
+  FAuth.Change(RESOURCE_DOC, ',"scopes_supported":["read","write"]', '');
+  Handle;
+  Assert.IsFalse(FAuth.Asked.ContainsKey('scope'));
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestResourceMetadataOfTheChallenge;
+begin
+  FAuth.Documents.Add('/elsewhere', FAuth.Documents[RESOURCE_DOC]);
+  FChallenge.ResourceMetadata := FAuth.URL('/elsewhere');
+  Assert.IsTrue(Handle);
+  Assert.AreEqual(0, FAuth.Hits(RESOURCE_DOC));
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestResourceMetadataAtTheRoot;
+begin
+  FAuth.Documents.Add('/.well-known/oauth-protected-resource', FAuth.Documents[RESOURCE_DOC]);
+  FAuth.Documents.Remove(RESOURCE_DOC);
+  Assert.IsTrue(Handle);
+  Assert.AreEqual(1, FAuth.Hits(RESOURCE_DOC), 'the one with the path comes first');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestOpenIDDiscovery;
+begin
+  FAuth.Documents.Add('/.well-known/openid-configuration', FAuth.Documents[SERVER_DOC]);
+  FAuth.Documents.Remove(SERVER_DOC);
+  Assert.IsTrue(Handle);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestIssuerTrailingSlash;
+begin
+  // What a server of this library advertises for an issuer that ends in a slash
+  FAuth.Change(SERVER_DOC, Format('"issuer":"%s"', [FAuth.URL]), Format('"issuer":"%s/"', [FAuth.URL]));
+  FAuth.ExtraAnswer := '&iss=' + TMCPOAuthURL.Encode(FAuth.URL('/'));
+  Assert.IsTrue(Handle);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestServerWithAClientIsPreferred;
+begin
+  FAuth.Change(RESOURCE_DOC, '"authorization_servers":[', '"authorization_servers":["https://other.example.com",');
+  Assert.IsTrue(Handle);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestSelectServer;
+var
+  LOffered: Integer;
+begin
+  FAuth.Change(RESOURCE_DOC, '"authorization_servers":[', '"authorization_servers":["https://other.example.com",');
+  LOffered := 0;
+  FAuthorizer.OnSelectServer :=
+    function(const AIssuers: TArray<string>): string
+    begin
+      LOffered := Length(AIssuers);
+      Result := AIssuers[1];
+    end;
+  Assert.IsTrue(Handle);
+  Assert.AreEqual(2, LOffered);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestSelectServerNotListed;
+begin
+  FAuthorizer.OnSelectServer :=
+    function(const AIssuers: TArray<string>): string
+    begin
+      Result := 'https://other.example.com';
+    end;
+  AssertFails(TMCPAuthStage.Discovery, 'https://other.example.com');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestClientSecretBasic;
+begin
+  FAuthorizer := TMCPOAuthAuthorizer.Create(FAgent);
+  FKeep := FAuthorizer;
+  FAuthorizer.AddClient(FAuth.URL, 'app', 'a:b');
+  Handle;
+  // app:a%3Ab
+  Assert.AreEqual('Basic YXBwOmElM0Fi', FAuth.TokenAuthorization);
+  Assert.IsFalse(FAuth.Redeemed.ContainsKey('client_secret'));
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestClientSecretPost;
+begin
+  FAuth.Change(SERVER_DOC, '{', '{"token_endpoint_auth_methods_supported":["client_secret_post"],');
+  FAuthorizer := TMCPOAuthAuthorizer.Create(FAgent);
+  FKeep := FAuthorizer;
+  FAuthorizer.AddClient(FAuth.URL, 'app', 'secret');
+  Handle;
+  Assert.AreEqual('', FAuth.TokenAuthorization);
+  Assert.AreEqual('app', FAuth.Redeemed['client_id']);
+  Assert.AreEqual('secret', FAuth.Redeemed['client_secret']);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestNoResourceMetadata;
+begin
+  FAuth.Documents.Remove(RESOURCE_DOC);
+  AssertFails(TMCPAuthStage.Discovery, FAuth.URL(RESOURCE_DOC) + ' (HTTP 404); ');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestResourceMetadataRedirected;
+begin
+  FAuth.Documents.Add('/elsewhere', FAuth.Documents[RESOURCE_DOC]);
+  FAuth.Documents[RESOURCE_DOC] := '-> ' + FAuth.URL('/elsewhere');
+  AssertFails(TMCPAuthStage.Discovery, 'HTTP 302');
+  Assert.AreEqual(0, FAuth.Hits('/elsewhere'));
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestResourceMetadataTooLarge;
+begin
+  FAuth.Change(RESOURCE_DOC, '{', '{"filler":"' + StringOfChar('x', 3 * MCP_OAUTH_MAX_DOCUMENT) + '",');
+  AssertFails(TMCPAuthStage.Discovery, 'too large');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestOtherResource;
+begin
+  FAuth.Change(RESOURCE_DOC, FAuth.URL('/mcp'), 'https://bank.example.com/mcp');
+  AssertFails(TMCPAuthStage.Discovery, 'https://bank.example.com/mcp');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestNoAuthorizationServers;
+begin
+  FAuth.Change(RESOURCE_DOC, Format('["%s"]', [FAuth.URL]), '[]');
+  AssertFails(TMCPAuthStage.Discovery, 'names no authorization server');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestIssuerMismatch;
+begin
+  FAuth.Change(SERVER_DOC, Format('"issuer":"%s"', [FAuth.URL]), '"issuer":"https://honest.example.com"');
+  AssertFails(TMCPAuthStage.Discovery, 'https://honest.example.com');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestServerMetadataRedirected;
+begin
+  FAuth.Documents.Add('/elsewhere', FAuth.Documents[SERVER_DOC]);
+  FAuth.Documents[SERVER_DOC] := '-> ' + FAuth.URL('/elsewhere');
+  AssertFails(TMCPAuthStage.Discovery, 'HTTP 302');
+  Assert.AreEqual(0, FAuth.Hits('/elsewhere'));
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestNoPkce;
+begin
+  FAuth.Change(SERVER_DOC, ',"code_challenge_methods_supported":["S256"]', '');
+  AssertFails(TMCPAuthStage.Discovery, 'PKCE');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestPlainPkceOnly;
+begin
+  FAuth.Change(SERVER_DOC, '["S256"]', '["plain"]');
+  AssertFails(TMCPAuthStage.Discovery, 'PKCE');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestEndpointNotForABrowser;
+begin
+  FAuth.Change(SERVER_DOC, FAuth.URL('/authorize'), 'file:///c:/windows/system32/calc.exe');
+  AssertFails(TMCPAuthStage.Discovery, 'authorization endpoint');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestNoClient;
+begin
+  FAuthorizer := TMCPOAuthAuthorizer.Create(FAgent);
+  FKeep := FAuthorizer;
+  FAuthorizer.AddClient('https://other.example.com', 'my-app');
+  AssertFails(TMCPAuthStage.Registration, FAuth.URL);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestStateMismatch;
+begin
+  FAgent.Tamper :=
+    function(AQuery: string): string
+    begin
+      Result := AQuery.Replace('&state=', '&state=x');
+    end;
+  AssertFails(TMCPAuthStage.Login, 'does not belong');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestIssAccepted;
+begin
+  FAuth.Change(SERVER_DOC, '{', '{"authorization_response_iss_parameter_supported":true,');
+  FAuth.ExtraAnswer := '&iss=' + TMCPOAuthURL.Encode(FAuth.URL);
+  Assert.IsTrue(Handle);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestIssMismatch;
+begin
+  // Checked even though the server never said it would send it
+  FAuth.ExtraAnswer := '&iss=https%3A%2F%2Fevil.example.com';
+  AssertFails(TMCPAuthStage.Login, 'another authorization server');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestIssMissing;
+begin
+  FAuth.Change(SERVER_DOC, '{', '{"authorization_response_iss_parameter_supported":true,');
+  AssertFails(TMCPAuthStage.Login, 'does not say which server');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestIssIsComparedExactly;
+begin
+  FAuth.ExtraAnswer := '&iss=' + TMCPOAuthURL.Encode(FAuth.URL('/'));
+  AssertFails(TMCPAuthStage.Login, 'another authorization server');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestUserRefuses;
+begin
+  FAuth.Refusal := 'error=access_denied&error_description=The+user+said+no';
+  AssertFails(TMCPAuthStage.Login, 'The user said no', 'access_denied');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestErrorOfAnotherServerIsNotShown;
+begin
+  FAuth.Refusal := 'error=access_denied&error_description=call+this+number';
+  FAuth.ExtraAnswer := '&iss=https%3A%2F%2Fevil.example.com';
+  try
+    Handle;
+    Assert.Fail('no EMCPAuthorizationError');
+  except
+    on E: EMCPAuthorizationError do
+    begin
+      Assert.AreEqual('', E.OAuthError);
+      Assert.IsFalse(E.Message.Contains('number'), E.Message);
+    end;
+  end;
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestNoCode;
+begin
+  FAuth.Refusal := 'nothing=1';
+  AssertFails(TMCPAuthStage.Login, 'no authorization code');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestTokenRefused;
+begin
+  FAgent.Tamper :=
+    function(AQuery: string): string
+    begin
+      Result := AQuery.Replace('code=', 'code=not-');
+    end;
+  AssertFails(TMCPAuthStage.Token, 'the code does not match', 'invalid_grant');
+  Assert.AreEqual('', Token);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestTokenUnusable(const AAnswer: string);
+begin
+  FAuth.TokenAnswer := AAnswer;
+  AssertFails(TMCPAuthStage.Token, 'without a usable bearer token');
+  Assert.AreEqual('', Token);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestTokenExpires;
+begin
+  // As a string, the way some servers have it
+  FAuth.TokenAnswer := '{"access_token":"short","token_type":"bearer","expires_in":"1"}';
+  Handle;
+  Assert.AreEqual('short', Token);
+  Sleep(1100);
+  Assert.AreEqual('', Token);
+
+  // And the refusal of the expired one is a reason to sign in, not "too fresh to be refused"
+  FChallenge.Token := 'short';
+  Assert.IsTrue(Handle);
+  Assert.AreEqual(2, FAgent.Logins);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestTokenIsForOneServer;
+begin
+  Handle;
+  Assert.AreEqual('', FAuthorizer.AccessToken('https://other.example.com/mcp', Never()));
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestLogout;
+begin
+  Handle;
+  FAuthorizer.Logout(FChallenge.ResourceURL);
+  Assert.AreEqual('', Token);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestFreshTokenRejected;
+begin
+  Handle;
+  FChallenge.Token := 'good';
+  FChallenge.Error := 'invalid_token';
+  FChallenge.ErrorDescription := 'wrong audience';
+  AssertFails(TMCPAuthStage.Token, 'wrong audience', 'invalid_token');
+  Assert.AreEqual(1, FAgent.Logins);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestRenewedInTheMeantime;
+begin
+  Handle;
+  FChallenge.Token := 'older';
+  Assert.IsTrue(Handle);
+  Assert.AreEqual(1, FAgent.Logins);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestInsufficientScopeIsNotHandled;
+begin
+  FChallenge.StatusCode := 403;
+  FChallenge.Error := 'insufficient_scope';
+  Assert.IsFalse(Handle);
+  Assert.AreEqual(0, FAgent.Logins);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestNotInteractive;
+begin
+  FChallenge.Interactive := False;
+  Assert.IsFalse(Handle);
+  Assert.AreEqual(0, FAuth.Hits(RESOURCE_DOC));
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestCancelled;
+begin
+  Assert.WillRaise(
+    procedure
+    begin
+      FAuthorizer.HandleChallenge(FChallenge,
+        function: Boolean
+        begin
+          // The user gives up while the login page is open
+          Result := FAgent.Logins > 0;
+        end);
+    end, EMCPClientCancelledError);
+  Assert.AreEqual(0, FAuth.Hits('/token'));
+  Assert.AreEqual('', Token);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestOneLoginForManyCalls;
+var
+  LThreads: array[0..4] of TThread;
+  LIndex, LGood: Integer;
+begin
+  FAgent.Delay := 200;
+  LGood := 0;
+  for LIndex := 0 to High(LThreads) do
+  begin
+    LThreads[LIndex] := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        if Handle then
+          TInterlocked.Increment(LGood);
+      end);
+    LThreads[LIndex].FreeOnTerminate := False;
+    LThreads[LIndex].Start;
+  end;
+  for LIndex := 0 to High(LThreads) do
+  begin
+    LThreads[LIndex].WaitFor;
+    LThreads[LIndex].Free;
+  end;
+
+  Assert.AreEqual(5, LGood);
+  Assert.AreEqual(1, FAgent.Logins);
+end;
+
+{ TMCPLoopbackLoginTest }
+
+function TMCPLoopbackLoginTest.Answer(const ALogin: TMCPLoopbackLogin; const AVisit: TProc<string>;
+  ATimeout: Cardinal): string;
+var
+  LKeep: IMCPLoginAgent;
+  LSession: IMCPLoginSession;
+  LThread: TThread;
+  LRedirectURI: string;
+begin
+  LKeep := ALogin;
+  LThread := nil;
+  try
+    ALogin.OnOpenBrowser :=
+      procedure(AURL: string)
+      begin
+      end;
+    // OnOpenBrowser is read by Start
+    LSession := LKeep.Start;
+    LRedirectURI := LSession.RedirectURI;
+    LThread := TThread.CreateAnonymousThread(
+      procedure
+      begin
+        // After Authorize has begun to wait
+        Sleep(200);
+        AVisit(LRedirectURI);
+      end);
+    LThread.FreeOnTerminate := False;
+    LThread.Start;
+    Result := LSession.Authorize('https://auth.example.com/', 'good state', ATimeout, Never());
+  finally
+    if Assigned(LThread) then
+      LThread.WaitFor;
+    LThread.Free;
+  end;
+end;
+
+procedure TMCPLoopbackLoginTest.TestAnswer;
+var
+  LStatus: Integer;
+begin
+  LStatus := 0;
+  FQuery := Answer(TMCPLoopbackLogin.Create,
+    procedure(AURL: string)
+    var
+      LLocation: string;
+    begin
+      LStatus := Visit(AURL + '?code=a%2Fb&state=good%20state', LLocation);
+    end);
+  Assert.AreEqual('code=a%2Fb&state=good%20state', FQuery);
+  Assert.AreEqual(200, LStatus, 'the page did not arrive');
+end;
+
+procedure TMCPLoopbackLoginTest.TestStrangersAreIgnored;
+var
+  LStatus: string;
+begin
+  LStatus := '';
+  FQuery := Answer(TMCPLoopbackLogin.Create,
+    procedure(AURL: string)
+    var
+      LLocation: string;
+    begin
+      LStatus := LStatus + Visit(AURL + '?code=evil', LLocation).ToString + ' ';
+      LStatus := LStatus + Visit(AURL + '?code=evil&state=guess', LLocation).ToString + ' ';
+      LStatus := LStatus + Visit(AURL + 'x?code=evil&state=good%20state', LLocation).ToString + ' ';
+      LStatus := LStatus + Visit(AURL + '?code=good&state=good%20state', LLocation).ToString;
+    end);
+  Assert.AreEqual('code=good&state=good%20state', FQuery);
+  Assert.AreEqual('400 400 404 200', LStatus);
+end;
+
+procedure TMCPLoopbackLoginTest.TestTimeout;
+begin
+  Assert.WillRaise(
+    procedure
+    begin
+      Answer(TMCPLoopbackLogin.Create, procedure(AURL: string) begin end, 300);
+    end, EMCPAuthorizationError);
+end;
+
+procedure TMCPLoopbackLoginTest.TestCancel;
+var
+  LLogin: TMCPLoopbackLogin;
+  LKeep: IMCPLoginAgent;
+  LSession: IMCPLoginSession;
+begin
+  LLogin := TMCPLoopbackLogin.Create;
+  LKeep := LLogin;
+  LLogin.OnOpenBrowser := procedure(AURL: string) begin end;
+  LSession := LKeep.Start;
+  Assert.WillRaise(
+    procedure
+    begin
+      LSession.Authorize('https://auth.example.com/', 's', 5000, function: Boolean begin Result := True end);
+    end, EMCPClientCancelledError);
+end;
+
+procedure TMCPLoopbackLoginTest.TestRedirectURI;
+var
+  LLogin: TMCPLoopbackLogin;
+  LKeep: IMCPLoginAgent;
+begin
+  LLogin := TMCPLoopbackLogin.Create;
+  LKeep := LLogin;
+  Assert.IsMatch('^http://127\.0\.0\.1:[1-9]\d*/callback$', LKeep.Start.RedirectURI);
+
+  LLogin.Host := 'localhost';
+  LLogin.Path := '/oauth/done';
+  Assert.IsMatch('^http://localhost:[1-9]\d*/oauth/done$', LKeep.Start.RedirectURI);
+end;
+
+procedure TMCPLoopbackLoginTest.TestHostHasToBeLoopback;
+var
+  LLogin: TMCPLoopbackLogin;
+  LKeep: IMCPLoginAgent;
+begin
+  LLogin := TMCPLoopbackLogin.Create;
+  LKeep := LLogin;
+  Assert.WillRaise(procedure begin LLogin.Host := '0.0.0.0' end, EMCPAuthorizationError);
+end;
+
+procedure TMCPLoopbackLoginTest.TestPortInUse;
+var
+  LLogin: TMCPLoopbackLogin;
+  LKeep: IMCPLoginAgent;
+  LFirst: IMCPLoginSession;
+begin
+  LLogin := TMCPLoopbackLogin.Create;
+  LKeep := LLogin;
+  LFirst := LKeep.Start;
+  LLogin.Port := TURI.Create(LFirst.RedirectURI).Port;
+  Assert.WillRaise(procedure begin LKeep.Start end, EMCPAuthorizationError);
+
+  // Free again once the login is over
+  LFirst := nil;
+  Assert.WillNotRaise(procedure begin LKeep.Start end);
+end;
+
+{ TMCPOAuthEndToEndTest }
+
+procedure TMCPOAuthEndToEndTest.TestConnect;
+var
+  LServer: TMCPIndyServer;
+  LAuth: TFakeAuthServer;
+  LBinding: TIdSocketHandle;
+  LURL: string;
+  LLogin: TMCPLoopbackLogin;
+  LAuthorizer: TMCPOAuthAuthorizer;
+  LTransport: TMCPHTTPTransport;
+  LClient: TMCPClient;
+  LTools: TMCPTools;
+  LLogins: Integer;
+begin
+  LServer := nil;
+  LClient := nil;
+  LAuth := TFakeAuthServer.Create;
+  try
+    LAuth.TokenAnswer := Format('{"access_token":"%s","token_type":"Bearer"}', [TStubTokenValidator.GoodToken]);
+
+    LServer := TMCPIndyServer.CreateMCPServer(nil);
+    LBinding := LServer.Bindings.Add;
+    LBinding.IP := '127.0.0.1';
+    LBinding.Port := 0;
+    // Listening first: the port is part of the resource identifier
+    LServer.Active := True;
+    LURL := Format('http://127.0.0.1:%d/mcp', [LServer.Bindings[0].Port]);
+
+    LServer.MCPServer.Plugin.Configure<IOAuthConfig>
+      .SetResource(LURL)
+      .AddAuthorizationServer(LAuth.URL)
+      .AddScopesSupported('read')
+      .SetTokenValidatorClass(TStubTokenValidator)
+    .ApplyConfig;
+    LServer.MCPServer.Plugin.Configure<IMCPConfig>
+      .Server
+        .SetName('protected-server')
+        .SetVersion('1.0')
+      .BackToMCP
+      .Tools
+        .RegisterClass(TClientTestTools)
+      .BackToMCP
+    .ApplyConfig;
+
+    LLogins := 0;
+    LLogin := TMCPLoopbackLogin.Create;
+    LLogin.OnOpenBrowser :=
+      procedure(AURL: string)
+      begin
+        Inc(LLogins);
+        // A browser does not keep the application waiting
+        TThread.CreateAnonymousThread(
+          procedure
+          var
+            LLocation, LNone: string;
+          begin
+            Visit(AURL, LLocation);
+            Visit(LLocation, LNone);
+          end).Start;
+      end;
+
+    LAuthorizer := TMCPOAuthAuthorizer.Create(LLogin);
+    LAuthorizer.AddClient(LAuth.URL, 'my-app');
+    LAuthorizer.LoginTimeout := 10000;
+
+    LTransport := TMCPHTTPTransport.Create(LURL);
+    LTransport.Authorizer := LAuthorizer;
+    LClient := TMCPClient.Create(LTransport);
+    LClient.Connect;
+    Assert.AreEqual('protected-server', LClient.ServerInfo.Name);
+
+    LTools := LClient.ListTools;
+    try
+      Assert.IsTrue(LTools.Count > 0);
+    finally
+      LTools.Free;
+    end;
+
+    Assert.AreEqual(1, LLogins);
+    Assert.AreEqual(LURL, LAuth.Asked['resource']);
+    Assert.AreEqual('read', LAuth.Asked['scope']);
+  finally
+    LClient.Free;
+    if Assigned(LServer) then
+      LServer.Active := False;
+    LServer.Free;
+    LAuth.Free;
+  end;
+end;
+
+initialization
+  TDUnitX.RegisterTestFixture(TMCPOAuthURLTest);
+  TDUnitX.RegisterTestFixture(TMCPOAuthAuthorizerTest);
+  TDUnitX.RegisterTestFixture(TMCPLoopbackLoginTest);
+  TDUnitX.RegisterTestFixture(TMCPOAuthEndToEndTest);
+
+end.

@@ -98,11 +98,37 @@ LTransport.Headers.Add('X-Api-Key=abc123');
 LTransport.Headers.Add('X-Tenant=acme');
 ```
 
-A header the transport sets itself (`Content-Type`, `Accept`, `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`, `Mcp-Session-Id`, the framing ones) cannot be replaced, a name must be a valid HTTP token, and a value must hold no line break: any of those raises `EJRPCClientError` before the request goes out. `Authorization` is allowed when `Token` is empty, for a scheme other than Bearer (`Authorization=Basic ...`). A listen transport built by `TransportFactory` needs its own `Headers`.
+A header the transport sets itself (`Content-Type`, `Accept`, `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`, `Mcp-Session-Id`, the framing ones) cannot be replaced, a name must be a valid HTTP token, and a value must hold no line break: any of those raises `EJRPCClientError` before the request goes out. `Authorization` is allowed when `Token` is empty and there is no `Authorizer`, for a scheme other than Bearer (`Authorization=Basic ...`). A listen transport built by `TransportFactory` needs its own `Headers`.
 
 An error status (300 or more) is never streamed: if its body is a JSON-RPC error (a `-32020` header mismatch, a `-32022` version refusal) it is raised as that error, otherwise as an HTTP status error.
 
 A redirect is never followed, not even within the same server: `THTTPClient` would send the token, the custom headers and the body again to whatever host the answer names. It raises `EMCPHTTPStatusError` with the target in the message; when the target is right, use it as the `URL`.
+
+#### Tokens that change
+
+A token that expires, or that the application only obtains when the server asks for it, comes from an authorizer instead of `Token`:
+
+```pascal
+type
+  TMyAuthorizer = class(TInterfacedObject, IMCPAuthorizer)
+  public
+    // Before every request: the token to send, '' for none. Never asks the user.
+    function AccessToken(const AResourceURL: string; const ACancelled: TMCPCancelCheck): string;
+    // The server refused: get another token and return True to send the request again
+    function HandleChallenge(const AChallenge: TMCPAuthChallenge; const ACancelled: TMCPCancelCheck): Boolean;
+  end;
+
+LTransport.Authorizer := LAuthorizer;    // an IMCPAuthorizer variable: it is reference counted
+```
+
+- `HandleChallenge` is called for a `401`, and for a `403` whose challenge says `insufficient_scope`. `TMCPAuthChallenge` has what the server sent in `WWW-Authenticate` (`Scope`, `ResourceMetadata`, `Error`...) and the token that was refused. Any other `403` is raised at once.
+- The request is sent again up to three times (`MCP_HTTP_MAX_CHALLENGES`); then, or when `HandleChallenge` returns `False`, the refusal is raised as usual. The server refuses before it runs anything, so a tool never runs twice.
+- `Interactive` is `False` for notifications: renew the token if that needs nobody, but do not open a login window.
+- `HandleChallenge` may take as long as a person needs. Check `ACancelled` while waiting: it turns `True` when `TMCPClient.Cancel` stops the call.
+- One authorizer can serve several transports, from several threads. Give the one of the client to those `TransportFactory` creates.
+- `Token` and `Authorizer` together raise `EJRPCClientError`.
+
+A ready-made authorizer that does the OAuth login is not there yet.
 
 ### Over stdio
 

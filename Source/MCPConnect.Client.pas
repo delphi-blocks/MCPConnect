@@ -168,6 +168,102 @@ type
   end;
 
   /// <summary>
+  ///   What a server says when it refuses a request for want of authorization: an HTTP 401, or a 403 that asks for more
+  ///   scopes. The fields after Token come from the Bearer challenge of WWW-Authenticate (RFC 6750, RFC 9728).
+  /// </summary>
+  TMCPAuthChallenge = record
+    /// <summary>
+    ///   401 or 403. Look at Error rather than here: some servers send insufficient_scope with a 401.
+    /// </summary>
+    StatusCode: Integer;
+
+    /// <summary>
+    ///   The URL the request went to.
+    /// </summary>
+    ResourceURL: string;
+
+    /// <summary>
+    ///   The token that was refused, empty when none was sent. When it is no longer the current one, another call has
+    ///   renewed it in the meantime, and trying again is enough.
+    /// </summary>
+    Token: string;
+
+    /// <summary>
+    ///   False when the request is a notification, or anything else that nobody is waiting for: renew the token if that
+    ///   takes no one's help, but do not ask the user to sign in.
+    /// </summary>
+    Interactive: Boolean;
+
+    /// <summary>
+    ///   Whether the server sent a Bearer challenge at all. Without one the fields below are empty.
+    /// </summary>
+    HasBearer: Boolean;
+
+    Realm: string;
+
+    /// <summary>
+    ///   The URL of the protected resource metadata. The server chose it: check it before use.
+    /// </summary>
+    ResourceMetadata: string;
+
+    /// <summary>
+    ///   The scopes the operation needs, separated by blanks as they travel.
+    /// </summary>
+    Scope: string;
+
+    Error: string;
+    ErrorDescription: string;
+
+    /// <summary>
+    ///   Reads the Bearer challenge of a WWW-Authenticate value, which may hold challenges of other schemes too. The
+    ///   first Bearer one counts; what is malformed is skipped.
+    /// </summary>
+    class function Parse(const AHeader: string): TMCPAuthChallenge; static;
+
+    /// <summary>
+    ///   Scope as a list.
+    /// </summary>
+    function Scopes: TArray<string>;
+
+    /// <summary>
+    ///   The token is good but does not allow this operation.
+    /// </summary>
+    function IsInsufficientScope: Boolean;
+  end;
+
+  /// <summary>
+  ///   True once the call has been cancelled: whatever is waiting on its behalf should give up.
+  /// </summary>
+  TMCPCancelCheck = reference to function: Boolean;
+
+  /// <summary>
+  ///   Where a transport gets the access tokens it sends, and who it turns to when the server refuses one.
+  /// </summary>
+  /// <remarks>
+  ///   One authorizer may serve several transports (the client's and those of its subscriptions), so both methods can be
+  ///   called from several threads at once. An exception raised by either ends the call and reaches the caller as it is;
+  ///   an EJRPCClientError descendant is what callers expect.
+  /// </remarks>
+  IMCPAuthorizer = interface
+  ['{D4B0C7E2-51A9-4E36-8F7D-3A62C9E1B805}']
+    /// <summary>
+    ///   The token for a request to AResourceURL, empty to send none. Called before every request. It may renew a token
+    ///   that is about to expire, but never asks the user.
+    /// </summary>
+    function AccessToken(const AResourceURL: string; const ACancelled: TMCPCancelCheck): string;
+
+    /// <summary>
+    ///   The server refused the request. True when AccessToken now has a better answer, and the request is to be sent
+    ///   again; False to let the refusal reach the caller.
+    /// </summary>
+    /// <remarks>
+    ///   May take as long as a person needs to sign in. ACancelled has to be checked while waiting: nothing else tells
+    ///   that the caller gave up.
+    /// </remarks>
+    function HandleChallenge(const AChallenge: TMCPAuthChallenge; const ACancelled: TMCPCancelCheck): Boolean;
+  end;
+
+  /// <summary>
   ///   Answers a request the server sent: takes the JSON-RPC request, returns the JSON-RPC
   ///   response or error to send back.
   /// </summary>
@@ -3207,6 +3303,149 @@ constructor EMCPHTTPStatusError.Create(AStatusCode: Integer; const AMessage: str
 begin
   inherited Create(AMessage);
   FStatusCode := AStatusCode;
+end;
+
+{ TMCPAuthChallenge }
+
+class function TMCPAuthChallenge.Parse(const AHeader: string): TMCPAuthChallenge;
+const
+  // RFC 9110: token characters, and the ones token68 has besides
+  TOKEN_CHARS = ['A'..'Z', 'a'..'z', '0'..'9', '!', '#', '$', '%', '&', '''', '*', '+', '-', '.', '^', '_', '`', '|', '~'];
+  TOKEN68_CHARS = ['A'..'Z', 'a'..'z', '0'..'9', '-', '.', '_', '~', '+', '/'];
+var
+  LPos: Integer;
+  LName, LValue: string;
+  LInBearer: Boolean;
+
+  function Peek: Char;
+  begin
+    if LPos < AHeader.Length then
+      Result := AHeader.Chars[LPos]
+    else
+      Result := #0;
+  end;
+
+  procedure SkipBlanks;
+  begin
+    while CharInSet(Peek, [' ', #9]) do
+      Inc(LPos);
+  end;
+
+  function ReadToken: string;
+  var
+    LStart: Integer;
+  begin
+    LStart := LPos;
+    while CharInSet(Peek, TOKEN_CHARS) do
+      Inc(LPos);
+    Result := AHeader.Substring(LStart, LPos - LStart);
+  end;
+
+  function ReadValue: string;
+  begin
+    if Peek <> '"' then
+      Exit(ReadToken);
+
+    Result := '';
+    Inc(LPos);
+    while LPos < AHeader.Length do
+    begin
+      if Peek = '"' then
+      begin
+        Inc(LPos);
+        Break;
+      end;
+      // A backslash quotes the character after it
+      if (Peek = '\') and (LPos + 1 < AHeader.Length) then
+        Inc(LPos);
+      Result := Result + Peek;
+      Inc(LPos);
+    end;
+  end;
+
+  // "Negotiate YII...==": the credentials some schemes have instead of parameters. The "=" that end it would be read
+  // as the one of a parameter.
+  procedure SkipToken68;
+  var
+    LStart: Integer;
+  begin
+    LStart := LPos;
+    while CharInSet(Peek, TOKEN68_CHARS) do
+      Inc(LPos);
+    if LPos = LStart then
+      Exit;
+    while Peek = '=' do
+      Inc(LPos);
+    SkipBlanks;
+    if not CharInSet(Peek, [',', #0]) then
+      LPos := LStart;
+  end;
+
+  procedure Assign(var AField: string);
+  begin
+    // A parameter given twice is an error of the server's; the first one stands
+    if AField = '' then
+      AField := LValue;
+  end;
+
+begin
+  Result := Default(TMCPAuthChallenge);
+  LPos := 0;
+  LInBearer := False;
+
+  while LPos < AHeader.Length do
+  begin
+    if not CharInSet(Peek, TOKEN_CHARS) then
+    begin
+      if Peek = '"' then
+        // A string that belongs to nothing: skipped whole, or its text would be read as parameters
+        ReadValue
+      else
+        Inc(LPos);
+      Continue;
+    end;
+
+    LName := ReadToken;
+    SkipBlanks;
+
+    if Peek <> '=' then
+    begin
+      // No "=" after it: the name of a scheme, and what follows is its own
+      if LInBearer then
+        Exit;
+      LInBearer := SameText(LName, 'Bearer');
+      Result.HasBearer := LInBearer;
+      SkipToken68;
+      Continue;
+    end;
+
+    Inc(LPos);
+    SkipBlanks;
+    LValue := ReadValue;
+    if not LInBearer then
+      Continue;
+
+    if SameText(LName, 'realm') then
+      Assign(Result.Realm)
+    else if SameText(LName, 'resource_metadata') then
+      Assign(Result.ResourceMetadata)
+    else if SameText(LName, 'scope') then
+      Assign(Result.Scope)
+    else if SameText(LName, 'error') then
+      Assign(Result.Error)
+    else if SameText(LName, 'error_description') then
+      Assign(Result.ErrorDescription);
+  end;
+end;
+
+function TMCPAuthChallenge.Scopes: TArray<string>;
+begin
+  Result := Scope.Split([' '], TStringSplitOptions.ExcludeEmpty);
+end;
+
+function TMCPAuthChallenge.IsInsufficientScope: Boolean;
+begin
+  Result := Error = 'insufficient_scope';
 end;
 
 { EMCPClientInputRequiredError }

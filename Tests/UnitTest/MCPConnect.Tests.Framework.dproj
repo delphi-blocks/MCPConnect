@@ -239,6 +239,7 @@
         <DCCReference Include="MCPConnect.Tests.Client.Legacy.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.Stdio.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.Headers.pas"/>
+        <DCCReference Include="MCPConnect.Tests.Client.Auth.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.Cancel.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.Listener.pas"/>
         <DCCReference Include="MCPConnect.Tests.Client.Trace.pas"/>

@@ -36,6 +36,12 @@ const
   MCP_METHOD_RESOURCES_READ = 'resources/read';
   MCP_METHOD_PROMPTS_GET = 'prompts/get';
 
+  /// <summary>
+  ///   How many refusals of one request are handed to the authorizer before the caller sees one: enough to renew a
+  ///   token, sign in and ask for more scopes, once each.
+  /// </summary>
+  MCP_HTTP_MAX_CHALLENGES = 3;
+
 resourcestring
   SMCPHTTPTransportError = 'HTTP request to [%s] failed: %s';
   SMCPHTTPStatusError = 'HTTP %d from [%s]: %s';
@@ -44,7 +50,8 @@ resourcestring
   SMCPHTTPHeaderValue = 'Custom header [%s] has a line break or a control character in its value';
   SMCPHTTPHeaderReserved = 'Custom header [%s] is set by the transport itself and cannot be replaced';
   SMCPHTTPAborted = 'The request was aborted by the client';
-  SMCPHTTPHeaderAuthorization = 'Custom header [Authorization] conflicts with Token: set one or the other';
+  SMCPHTTPHeaderAuthorization = 'Custom header [Authorization] conflicts with Token or Authorizer: set only one';
+  SMCPHTTPTokenAuthorizer = 'Token and Authorizer are both set: set one or the other';
 
 type
   /// <summary>
@@ -84,6 +91,11 @@ type
   ///   would send the token, the custom headers and the body again to whatever
   ///   host the answer names.
   ///
+  ///   With an Authorizer, a 401 - or a 403 for want of scopes - is handed to
+  ///   it, and the request is sent again when it has a new token. The server
+  ///   refuses before it runs anything and nothing has reached the caller by
+  ///   then, so not even a tools/call can run twice.
+  ///
   ///   Abort cancels the call in progress, ending even a read that is waiting
   ///   on a silent server; a transport is meant to serve one long-lived stream
   ///   at a time (a listen), while ordinary calls can share one.
@@ -116,7 +128,7 @@ type
 
     procedure SetHeaders(const AValue: TStrings);
     function BuildCustomHeaders: TNetHeaders;
-    function BuildLegacyHeaders: TNetHeaders;
+    function BuildLegacyHeaders(const AToken: string): TNetHeaders;
     function IsLegacy: Boolean;
     function PeerHandler: TMCPPeerRequestHandler;
     procedure TraceSent(const AMethod, AText: string; const AHeaders: TNetHeaders; out AExchange: Integer;
@@ -130,6 +142,7 @@ type
   private
     FURL: string;
     FToken: string;
+    FAuthorizer: IMCPAuthorizer;
     FTimeout: Cardinal;
     FAborted: Integer;
     FToolHeaders: TDictionary<string, TArray<TMCPParamHeader>>;
@@ -150,7 +163,31 @@ type
     procedure CheckStatus(const AResponse: IHTTPResponse);
     procedure SetCurrentRequest(const ARequest: IHTTPRequest);
     procedure ClearCurrentRequest(const ARequest: IHTTPRequest);
-    function BuildHeaders(const ARequest: string): TNetHeaders;
+    function BuildHeaders(const ARequest, AToken: string): TNetHeaders;
+
+    /// <summary>
+    ///   The token to send now: the authorizer's, or the fixed one.
+    /// </summary>
+    function CurrentToken(const ACancelled: TMCPCancelCheck): string;
+
+    /// <summary>
+    ///   Hands a refusal to the authorizer. True when the request is to be sent again.
+    /// </summary>
+    function Authorized(const AResponse: IHTTPResponse; const AToken: string; AInteractive: Boolean;
+      const ACancelled: TMCPCancelCheck): Boolean;
+
+    /// <summary>
+    ///   One attempt of SendAndReceiveFrames. False when it was refused and the authorizer wants another; the answer has
+    ///   been delivered, or an exception raised, in every other case.
+    /// </summary>
+    function PostFrames(const ARequest, AToken: string; const AOnFrame: TJRPCFrameProc; ALastAttempt: Boolean;
+      const ACancelled: TMCPCancelCheck): Boolean;
+
+    /// <summary>
+    ///   One attempt of Send, with the same result.
+    /// </summary>
+    function PostMessage(const ARequest, AToken: string; ALastAttempt: Boolean;
+      const ACancelled: TMCPCancelCheck): Boolean;
     function BuildParamHeaders(const ARequest: string): TNetHeaders;
     function ParamHeadersOf(const ATool: string): TArray<TMCPParamHeader>;
     class procedure CollectParamHeaders(ASchema: TJSONObject;
@@ -247,6 +284,16 @@ type
     /// </summary>
     property Token: string read FToken write FToken;
 
+    /// <summary>
+    ///   Where the bearer token comes from when it is not a fixed one, and who is asked when the server refuses it. An
+    ///   alternative to Token: a request raises EJRPCClientError when both are set.
+    /// </summary>
+    /// <remarks>
+    ///   Set it before the first request. Give the same authorizer to the transports TMCPClient.TransportFactory
+    ///   creates, so that a subscription uses the token the client already has.
+    /// </remarks>
+    property Authorizer: IMCPAuthorizer read FAuthorizer write FAuthorizer;
+
     property Timeout: Cardinal read FTimeout write FTimeout;
 
     /// <summary>
@@ -258,7 +305,7 @@ type
     ///   token, a value with a line break or a control character, or a header the transport sets
     ///   itself: Content-Type, Accept, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Mcp-Param-*,
     ///   Mcp-Session-Id and the ones that frame the message. Authorization is allowed when Token
-    ///   is empty, for a scheme other than Bearer. Blank lines are skipped.
+    ///   is empty and there is no Authorizer, for a scheme other than Bearer. Blank lines are skipped.
     ///
     ///   Read at the start of every request: change it between calls, not during one. A
     ///   subscription opened on a transport of its own (TMCPClient.TransportFactory) needs the
@@ -1274,14 +1321,14 @@ begin
     if LName.StartsWith(MCP_HEADER_PARAM_PREFIX, True) then
       raise EJRPCClientError.CreateFmt(SMCPHTTPHeaderReserved, [LName]);
 
-    if SameText(LName, 'Authorization') and (FToken <> '') then
+    if SameText(LName, 'Authorization') and ((FToken <> '') or Assigned(FAuthorizer)) then
       raise EJRPCClientError.Create(SMCPHTTPHeaderAuthorization);
 
     Result := Result + [TNameValuePair.Create(LName, LValue)];
   end;
 end;
 
-function TMCPHTTPTransport.BuildLegacyHeaders: TNetHeaders;
+function TMCPHTTPTransport.BuildLegacyHeaders(const AToken: string): TNetHeaders;
 var
   LVersion, LSession: string;
 begin
@@ -1306,8 +1353,8 @@ begin
   if LSession <> '' then
     Result := Result + [TNameValuePair.Create(MCP_HEADER_SESSION_ID, LSession)];
 
-  if FToken <> '' then
-    Result := Result + [TNameValuePair.Create('Authorization', 'Bearer ' + FToken)];
+  if AToken <> '' then
+    Result := Result + [TNameValuePair.Create('Authorization', 'Bearer ' + AToken)];
 
   Result := Result + BuildCustomHeaders;
 end;
@@ -1341,13 +1388,24 @@ begin
   if LSession = '' then
     Exit;
 
-  LHeaders := BuildLegacyHeaders;
-
-  FLegacyLock.Enter;
   try
-    FSessionId := '';
-  finally
-    FLegacyLock.Leave;
+    try
+      LHeaders := BuildLegacyHeaders(CurrentToken(
+        function: Boolean
+        begin
+          Result := False;
+        end));
+    finally
+      FLegacyLock.Enter;
+      try
+        FSessionId := '';
+      finally
+        FLegacyLock.Leave;
+      end;
+    end;
+  except
+    // No token to be had, a custom header that is not valid: the session is left to expire
+    Exit;
   end;
 
   // A courtesy to the server, so a short wait: it runs on Connect and when the client goes
@@ -1371,12 +1429,12 @@ begin
   end;
 end;
 
-function TMCPHTTPTransport.BuildHeaders(const ARequest: string): TNetHeaders;
+function TMCPHTTPTransport.BuildHeaders(const ARequest, AToken: string): TNetHeaders;
 var
   LMethod, LVersion, LName: string;
 begin
   if IsLegacy then
-    Exit(BuildLegacyHeaders);
+    Exit(BuildLegacyHeaders(AToken));
 
   LMethod := ExtractField(ARequest, 'method');
   LVersion := ExtractVersion(ARequest);
@@ -1402,13 +1460,80 @@ begin
   if LMethod = MCP_METHOD_TOOLS_CALL then
     Result := Result + BuildParamHeaders(ARequest);
 
-  if FToken <> '' then
-    Result := Result + [TNameValuePair.Create('Authorization', 'Bearer ' + FToken)];
+  if AToken <> '' then
+    Result := Result + [TNameValuePair.Create('Authorization', 'Bearer ' + AToken)];
 
   Result := Result + BuildCustomHeaders;
 end;
 
+function TMCPHTTPTransport.CurrentToken(const ACancelled: TMCPCancelCheck): string;
+begin
+  if not Assigned(FAuthorizer) then
+    Exit(FToken);
+
+  if FToken <> '' then
+    raise EJRPCClientError.Create(SMCPHTTPTokenAuthorizer);
+  Result := FAuthorizer.AccessToken(FURL, ACancelled);
+end;
+
+function TMCPHTTPTransport.Authorized(const AResponse: IHTTPResponse; const AToken: string; AInteractive: Boolean;
+  const ACancelled: TMCPCancelCheck): Boolean;
+var
+  LHeader: TNameValuePair;
+  LValue: string;
+  LChallenge: TMCPAuthChallenge;
+begin
+  Result := False;
+  if not Assigned(FAuthorizer) or not Assigned(AResponse) then
+    Exit;
+  if (AResponse.StatusCode <> 401) and (AResponse.StatusCode <> 403) then
+    Exit;
+
+  // One header line per challenge is as valid as one line for all
+  LValue := '';
+  for LHeader in AResponse.Headers do
+    if SameText(LHeader.Name, 'WWW-Authenticate') then
+      LValue := LValue + LHeader.Value + ', ';
+
+  LChallenge := TMCPAuthChallenge.Parse(LValue);
+  // Any other 403 is final: a token is not what is missing
+  if (AResponse.StatusCode = 403) and not LChallenge.IsInsufficientScope then
+    Exit;
+
+  LChallenge.StatusCode := AResponse.StatusCode;
+  LChallenge.ResourceURL := FURL;
+  LChallenge.Token := AToken;
+  LChallenge.Interactive := AInteractive;
+  Result := FAuthorizer.HandleChallenge(LChallenge, ACancelled);
+end;
+
 procedure TMCPHTTPTransport.SendAndReceiveFrames(const ARequest: string; const AOnFrame: TJRPCFrameProc);
+var
+  LAttempt: Integer;
+  LToken: string;
+  LCancelled: TMCPCancelCheck;
+begin
+  // A new call starts clean: Abort only speaks for the stream in progress. Once for all the attempts, or an Abort that
+  // comes while the user signs in would be forgotten by the next one.
+  TInterlocked.Exchange(FAborted, 0);
+
+  LCancelled :=
+    function: Boolean
+    begin
+      Result := FAborted <> 0;
+    end;
+
+  LAttempt := 0;
+  repeat
+    LToken := CurrentToken(LCancelled);
+    if FAborted <> 0 then
+      Exit;
+    Inc(LAttempt);
+  until PostFrames(ARequest, LToken, AOnFrame, LAttempt > MCP_HTTP_MAX_CHALLENGES, LCancelled);
+end;
+
+function TMCPHTTPTransport.PostFrames(const ARequest, AToken: string; const AOnFrame: TJRPCFrameProc;
+  ALastAttempt: Boolean; const ACancelled: TMCPCancelCheck): Boolean;
 var
   LHTTP: THTTPClient;
   LSource: TStringStream;
@@ -1423,8 +1548,8 @@ var
   LWatch: TStopwatch;
   LBody: string;
 begin
-  // A new call starts clean: Abort only speaks for the stream in progress.
-  TInterlocked.Exchange(FAborted, 0);
+  // Every way out but one is final
+  Result := True;
 
   LExchange := 0;
   LPeerHandler := PeerHandler();
@@ -1467,7 +1592,7 @@ begin
           Exit;
 
         try
-          LHeaders := BuildHeaders(ARequest);
+          LHeaders := BuildHeaders(ARequest, AToken);
           TraceSent('POST', ARequest, LHeaders, LExchange, LWatch);
           LResponse := LHTTP.Execute(LRequest, LSink, LHeaders);
         except
@@ -1515,6 +1640,12 @@ begin
       if LResponse.StatusCode < 300 then
         CaptureSession(LResponse);
 
+      // Before Finish: a refusal may have a JSON-RPC body, which Finish would deliver as the answer
+      if not ALastAttempt and Authorized(LResponse, AToken, True, ACancelled) then
+        Exit(False);
+      if FAborted <> 0 then
+        Exit;
+
       try
         LReceiver.Finish(LResponse.StatusCode);
       except
@@ -1546,6 +1677,25 @@ end;
 
 procedure TMCPHTTPTransport.Send(const ARequest: string);
 var
+  LAttempt: Integer;
+  LCancelled: TMCPCancelCheck;
+begin
+  // Not Abort's to stop: it speaks for the stream, and the notice that a call was cancelled leaves after it
+  LCancelled :=
+    function: Boolean
+    begin
+      Result := False;
+    end;
+
+  LAttempt := 0;
+  repeat
+    Inc(LAttempt);
+  until PostMessage(ARequest, CurrentToken(LCancelled), LAttempt > MCP_HTTP_MAX_CHALLENGES, LCancelled);
+end;
+
+function TMCPHTTPTransport.PostMessage(const ARequest, AToken: string; ALastAttempt: Boolean;
+  const ACancelled: TMCPCancelCheck): Boolean;
+var
   LHTTP: THTTPClient;
   LSource: TStringStream;
   LResponse: IHTTPResponse;
@@ -1554,7 +1704,10 @@ var
   LWatch: TStopwatch;
   LBody: string;
 begin
-  LHeaders := BuildHeaders(ARequest);
+  // Every way out but one is final
+  Result := True;
+
+  LHeaders := BuildHeaders(ARequest, AToken);
   LHTTP := CreateHTTPClient(FTimeout);
   try
     LSource := TStringStream.Create(ARequest, TEncoding.UTF8);
@@ -1585,6 +1738,9 @@ begin
     finally
       LSource.Free;
     end;
+
+    if not ALastAttempt and Authorized(LResponse, AToken, False, ACancelled) then
+      Exit(False);
 
     if Assigned(LResponse) then
       CheckStatus(LResponse);

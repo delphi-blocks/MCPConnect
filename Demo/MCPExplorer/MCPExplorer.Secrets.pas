@@ -55,44 +55,15 @@ type
 implementation
 
 uses
-  Winapi.Windows, System.NetEncoding;
+  System.NetEncoding,
+
+  MCPConnect.Client.Auth.Store;
 
 const
   /// <summary>
   ///   Tells an encrypted value from one typed by hand.
   /// </summary>
   MARK = 'dpapi:';
-
-  /// <summary>
-  ///   Fail rather than show a window.
-  /// </summary>
-  CRYPTPROTECT_UI_FORBIDDEN = 1;
-
-type
-  TDataBlob = record
-    Size: DWORD;
-    Data: PByte;
-  end;
-
-function CryptProtectData(const ADataIn: TDataBlob; ADescription: PWideChar; AEntropy, AReserved, APrompt: Pointer;
-  AFlags: DWORD; out ADataOut: TDataBlob): BOOL; stdcall; external 'crypt32.dll';
-
-function CryptUnprotectData(const ADataIn: TDataBlob; ADescription: PPWideChar; AEntropy, AReserved, APrompt: Pointer;
-  AFlags: DWORD; out ADataOut: TDataBlob): BOOL; stdcall; external 'crypt32.dll';
-
-/// <summary>
-///   The bytes of ABlob, which Windows allocated and is freed here.
-/// </summary>
-function TakeBytes(const ABlob: TDataBlob): TBytes;
-begin
-  try
-    SetLength(Result, ABlob.Size);
-    if ABlob.Size > 0 then
-      Move(ABlob.Data^, Result[0], ABlob.Size);
-  finally
-    LocalFree(HLOCAL(ABlob.Data));
-  end;
-end;
 
 { TSecretSerializer }
 
@@ -103,35 +74,21 @@ begin
 end;
 
 class function TSecretSerializer.Encrypt(const AText: string): string;
-var
-  LBytes: TBytes;
-  LIn, LOut: TDataBlob;
 begin
   if AText = '' then
     Exit('');
 
-  LBytes := TEncoding.UTF8.GetBytes(AText);
-  LIn.Size := Length(LBytes);
-  LIn.Data := PByte(LBytes);
-  if not CryptProtectData(LIn, nil, nil, nil, nil, CRYPTPROTECT_UI_FORBIDDEN, LOut) then
-    RaiseLastOSError;
-  Result := MARK + TNetEncoding.Base64String.EncodeBytesToString(TakeBytes(LOut));
+  Result := MARK + TNetEncoding.Base64String.EncodeBytesToString(
+    TMCPDataProtection.Protect(TEncoding.UTF8.GetBytes(AText)));
 end;
 
 class function TSecretSerializer.Decrypt(const AText: string): string;
-var
-  LBytes: TBytes;
-  LIn, LOut: TDataBlob;
 begin
   if not AText.StartsWith(MARK) then
     Exit(AText);
 
-  LBytes := TNetEncoding.Base64String.DecodeStringToBytes(AText.Substring(Length(MARK)));
-  LIn.Size := Length(LBytes);
-  LIn.Data := PByte(LBytes);
-  if not CryptUnprotectData(LIn, nil, nil, nil, nil, CRYPTPROTECT_UI_FORBIDDEN, LOut) then
-    RaiseLastOSError;
-  Result := TEncoding.UTF8.GetString(TakeBytes(LOut));
+  Result := TEncoding.UTF8.GetString(TMCPDataProtection.Unprotect(
+    TNetEncoding.Base64String.DecodeStringToBytes(AText.Substring(Length(MARK)))));
 end;
 
 class function TSecretSerializer.DecryptOrBlank(const AText, AWhat: string; AContext: IDeserializerContext): string;

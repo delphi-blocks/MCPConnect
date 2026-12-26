@@ -21,6 +21,7 @@ uses
   JRPC.Core,
 
   MCPConnect.Client,
+  MCPConnect.Client.Auth,
   MCPConnect.MCP.Types.Base,
   MCPConnect.MCP.Types.Tools,
   MCPConnect.MCP.Types.Resources,
@@ -31,6 +32,18 @@ uses
 type
   [NeonEnumNames('http,stdio')]
   TExplorerTransport = (HTTP, Stdio);
+
+  [NeonEnumNames('token,oauth')]
+  TExplorerAuthorization = (
+    /// <summary>
+    ///   The token of the settings, or none when it is empty.
+    /// </summary>
+    Token,
+
+    /// <summary>
+    ///   The user signs in with the browser, if the server asks.
+    /// </summary>
+    OAuth);
 
   /// <summary>
   ///   How to reach the server. Only the fields of the chosen transport are read.
@@ -49,7 +62,16 @@ type
 
     [NeonProperty('url'), NeonInclude(IncludeIf.NotEmpty)] URL: string;
 
+    Authorization: TExplorerAuthorization;
+
     [NeonSerialize(TSecretSerializer), NeonDeserialize(TSecretSerializer)] Token: string;
+
+    /// <summary>
+    ///   The client id for OAuth, and the authorization server it was registered with. Both empty to let the client
+    ///   register itself.
+    /// </summary>
+    [NeonInclude(IncludeIf.NotEmpty)] ClientId: string;
+    [NeonInclude(IncludeIf.NotEmpty)] Issuer: string;
 
     /// <summary>
     ///   Extra HTTP headers, one "Name=Value" each.
@@ -131,6 +153,7 @@ type
     function CreateClient: TMCPClient;
     function CreateHTTPClient: TMCPClient;
     function CreateStdioClient: TMCPClient;
+    class function CreateAuthorizer: TMCPOAuthAuthorizer; static;
     procedure HandleNotification(const ANotification: TJRPCNotification);
     procedure Log(const AMessage: string);
     procedure CheckCancelled;
@@ -146,6 +169,16 @@ type
     constructor Create(const ASettings: TExplorerSettings; const AOnLog: TExplorerLogProc;
       const AOnTrace: TMCPTraceHandler);
     destructor Destroy; override;
+
+    /// <summary>
+    ///   Where the OAuth logins of this user are.
+    /// </summary>
+    class function LoginsFileName: string; static;
+
+    /// <summary>
+    ///   Forgets the OAuth login for the server at AURL. Not while connected to it.
+    /// </summary>
+    class procedure Logout(const AURL: string); static;
 
     /// <summary>
     ///   Reaches the server (launching it, over stdio), connects and loads the lists. When it raises
@@ -221,9 +254,13 @@ type
 implementation
 
 uses
+  System.IOUtils,
+
   JRPC.Client,
   JRPC.Connection,
 
+  MCPConnect.Client.Auth.Loopback,
+  MCPConnect.Client.Auth.Store,
   MCPConnect.Client.Transport.HTTP,
   MCPConnect.Client.Transport.Stdio;
 
@@ -266,15 +303,56 @@ begin
     FOnLog(AMessage);
 end;
 
+class function TExplorerConnection.LoginsFileName: string;
+begin
+  Result := TPath.Combine(TPath.Combine(TPath.GetHomePath, 'MCPExplorer'), 'logins.dat');
+end;
+
+class function TExplorerConnection.CreateAuthorizer: TMCPOAuthAuthorizer;
+begin
+  Result := TMCPOAuthAuthorizer.Create(TMCPLoopbackLogin.Create);
+  Result.ClientName := 'MCP Explorer';
+  Result.Store := TMCPProtectedFileStore.Create(LoginsFileName);
+end;
+
+class procedure TExplorerConnection.Logout(const AURL: string);
+var
+  LOAuth: TMCPOAuthAuthorizer;
+  LAuthorizer: IMCPAuthorizer;
+begin
+  LOAuth := CreateAuthorizer;
+  LAuthorizer := LOAuth;
+  LOAuth.Logout(AURL);
+end;
+
 function TExplorerConnection.CreateHTTPClient: TMCPClient;
 var
+  LOAuth: TMCPOAuthAuthorizer;
+  LAuthorizer: IMCPAuthorizer;
   LHTTP: TMCPHTTPTransport;
   LTransport: IJRPCStreamingTransport;
   LHeader: string;
 begin
-  LHTTP := TMCPHTTPTransport.Create(FSettings.URL, FSettings.Token, FSettings.Timeout);
+  LHTTP := TMCPHTTPTransport.Create(FSettings.URL, '', FSettings.Timeout);
   // Reference counted: the interface owns it from here
   LTransport := LHTTP;
+
+  if FSettings.Authorization = TExplorerAuthorization.OAuth then
+  begin
+    // An id is good for one server only, and without the server it would be ignored
+    if (FSettings.ClientId <> '') <> (FSettings.Issuer <> '') then
+      raise EArgumentException.Create('The client id and its authorization server go together');
+
+    LOAuth := CreateAuthorizer;
+    LAuthorizer := LOAuth;
+    if FSettings.ClientId <> '' then
+      LOAuth.AddClient(FSettings.Issuer, FSettings.ClientId);
+    LOAuth.OnTrace := FOnTrace;
+    LHTTP.Authorizer := LAuthorizer;
+    Log('If the server asks for it, sign in with the browser. Cancel to give up');
+  end
+  else
+    LHTTP.Token := FSettings.Token;
 
   for LHeader in FSettings.Headers do
     LHTTP.Headers.Add(LHeader);

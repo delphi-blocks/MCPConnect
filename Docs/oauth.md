@@ -9,6 +9,9 @@ document explains:
 3. How to debug an OAuth-protected server locally using MCPJam Inspector, a public
    authorization server (e.g. an OpenID Connect provider), and a Cloudflare Tunnel.
 
+This page is about the server. For an application that signs in to a protected server, see
+[Signing in with OAuth](client.md#signing-in-with-oauth).
+
 ## 1. Overview
 
 MCPConnect acts as an OAuth 2.1 **resource server** — it does **not** implement an authorization

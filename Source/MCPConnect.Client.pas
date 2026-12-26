@@ -335,7 +335,7 @@ type
 
     /// <summary>
     ///   An HTTP answer: StatusCode and Headers. Text is the body of a refusal (300 or more) that is not a JSON-RPC
-    ///   message, empty otherwise.
+    ///   message, empty otherwise. The answer of an authorization server always has its body.
     /// </summary>
     /// <remarks>
     ///   The status is only known once the body has been read, so this follows the messages of an SSE answer and

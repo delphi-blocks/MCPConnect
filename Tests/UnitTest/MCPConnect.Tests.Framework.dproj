@@ -165,6 +165,7 @@
         <DCCReference Include="..\..\Source\MCPConnect.Client.ResultCheck.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.Auth.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.Auth.Loopback.pas"/>
+        <DCCReference Include="..\..\Source\MCPConnect.Client.Auth.Store.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.UriTemplate.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.Transport.Stdio.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Transport.Stdio.pas"/>

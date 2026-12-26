@@ -2,7 +2,7 @@
 
 MCPConnect is mostly about *serving* MCP, but it also ships a client: a Delphi application can connect to any MCP server that speaks the 2026-07-28 revision — or, through the legacy mode, one of the 2025 revisions — over Streamable HTTP or stdio, list and call its tools, read its resources, get its prompts, answer the questions a server asks back (MRTR), and listen for change notifications.
 
-Everything lives in seven units under `Source/`:
+Everything lives in eight units under `Source/`:
 
 | Unit | What it holds |
 |---|---|
@@ -11,6 +11,7 @@ Everything lives in seven units under `Source/`:
 | `MCPConnect.Client.Transport.Stdio` | `TMCPStdioTransport`: launches a server process and speaks to it over stdin/stdout (Windows) |
 | `MCPConnect.Client.Auth` | `TMCPOAuthAuthorizer`: the OAuth login; `EMCPAuthorizationError`, `IMCPLoginAgent` |
 | `MCPConnect.Client.Auth.Loopback` | `TMCPLoopbackLogin`: the login page in the system browser, the answer on loopback |
+| `MCPConnect.Client.Auth.Store` | `TMCPProtectedFileStore`: the logins in an encrypted file (Windows) |
 | `MCPConnect.Client.UriTemplate` | `TMCPUriTemplate`: from a resource template to a URI |
 | `MCPConnect.Client.ResultCheck` | `TMCPResultCheck`: a tool result against the `outputSchema` |
 
@@ -48,7 +49,7 @@ This feature is under development on the `feature/mcp-2026-07-28` branch. Names 
 
 ## Setup
 
-The client units are not part of `MCPConnect.dpk`: add them to your project (or compile them from source, as the demo does). The search path needs `Source/`, `Libs/JRPC/Source/` and `Libs/Neon/Source/`.
+The client units are part of `MCPConnect.dpk`; they can also be compiled from source, as the demo does. The search path needs `Source/`, `Libs/JRPC/Source/` and `Libs/Neon/Source/`.
 
 ```pascal
 uses
@@ -154,7 +155,7 @@ begin
 - **The client id** comes from the first of these that applies:
   1. `AddClient`, for an application registered by hand as a public (native) client. The id is used with that authorization server only.
   2. `ClientMetadataURL`, the `https` address of a [Client ID Metadata Document](#client-id-metadata-document) the application publishes, when the authorization server supports it.
-  3. Dynamic registration, when the authorization server has it: the client registers itself as `ClientName`. Registrations are kept in memory, so each run makes a new one.
+  3. Dynamic registration, when the authorization server has it: the client registers itself as `ClientName`. Without a `Store` each run makes a new registration.
 - **The redirect URI** is `http://127.0.0.1/callback` with a port. `TMCPLoopbackLogin` takes any free port; set its `Port` for an authorization server that compares the port, and `Host` for one that wants `localhost`.
 - **Call from a worker thread** in an application with a UI: the call that is refused waits until the user has signed in, up to `LoginTimeout` (3 minutes). `TMCPClient.Cancel` ends the wait.
 - **Connect before `Listen`**, with the same authorizer: `ListenTimeout` is too short for a person to sign in.
@@ -165,9 +166,24 @@ begin
 - **More scopes**: when the server answers `insufficient_scope`, the user is asked for the scopes it names, on top of those asked for before. If they do not grant them, the call raises and the token they had goes on being used. If the server still wants a scope the user has already signed in for, the call raises without opening the browser; `Logout` starts over.
 - **`Interactive := False`** renews tokens but never opens the browser, for a service or when nobody is at the screen: the call raises `EMCPHTTPStatusError` with the server's 401 or 403.
 - **`LoginInterval`** (60 seconds): a token refused that soon after a login raises instead of opening the browser again, because the configuration is wrong - usually the audience or the issuer.
-- **`Logout`** forgets the token of a server.
+- **`Logout`** forgets the token of a server, in the `Store` too.
+- **`OnTrace`** reports the requests to the authorization server as [`TMCPClient.OnTrace`](#tracing-the-traffic) does the others, and takes the same handler. Tokens, codes and secrets are masked.
 
-Not there yet: keeping tokens and registrations between runs.
+##### Keeping the login
+
+Tokens and registrations are in memory, so the user signs in at each run. A store keeps them:
+
+```pascal
+uses
+  MCPConnect.Client.Auth.Store;
+
+LAuth.Store := TMCPProtectedFileStore.Create(TPath.Combine(TPath.GetHomePath, 'MyApp\logins.dat'));
+```
+
+- **The file is encrypted** with the Windows account of the user (DPAPI). Another user, or another computer, cannot read it; another program of the same user can.
+- **Several processes** can share the file: one that finds its refresh token spent takes the token the other got.
+- **A store that fails** does not stop the login, which goes on in memory; `OnTrace` gets a `Failed` event. `Logout` is the exception: it raises, since the login would still be there.
+- **On other platforms**, or to keep the logins elsewhere, implement `IMCPTokenStore`: `Load`, `Save` and `Delete` of a string under a key. The strings are secrets. Never write them in clear.
 
 ##### Client ID Metadata Document
 
@@ -804,4 +820,4 @@ LClient.OnTrace :=
 - `Demo/MCPExplorer` — a VCL client that shows what a server exposes
 - [response.md](response.md) — the server side of MRTR
 - [notifications.md](notifications.md) — the server side of notifications and `subscriptions/listen`
-- [oauth.md](oauth.md) — obtaining the bearer token for a protected server
+- [oauth.md](oauth.md) — the server's side of OAuth: protecting a server, and the metadata this client reads

@@ -1183,13 +1183,13 @@ object frmMain: TfrmMain
             Caption = '&URL'
             FocusControl = edtURL
           end
-          object lblToken: TLabel
+          object lblAuthorization: TLabel
             Left = 12
             Top = 45
-            Width = 66
+            Width = 72
             Height = 15
-            Caption = '&Bearer token'
-            FocusControl = edtToken
+            Caption = 'Authori&zation'
+            FocusControl = cbbAuthorization
           end
           object lblHeaders: TLabel
             Left = 12
@@ -1208,14 +1208,59 @@ object frmMain: TfrmMain
             TabOrder = 0
             Text = 'http://localhost:8080/mcp'
           end
-          object edtToken: TEdit
+          object cbbAuthorization: TComboBox
             Left = 96
             Top = 42
-            Width = 582
+            Width = 118
+            Height = 23
+            Style = csDropDownList
+            ItemIndex = 0
+            TabOrder = 1
+            Text = 'Bearer token'
+            OnChange = cbbAuthorizationChange
+            Items.Strings = (
+              'Bearer token'
+              'OAuth login')
+          end
+          object edtToken: TEdit
+            Left = 220
+            Top = 42
+            Width = 458
             Height = 23
             Anchors = [akLeft, akTop, akRight]
             PasswordChar = '*'
-            TabOrder = 1
+            TabOrder = 2
+            TextHint = 'Optional'
+          end
+          object edtClientId: TEdit
+            Left = 220
+            Top = 42
+            Width = 150
+            Height = 23
+            TabOrder = 3
+            TextHint = 'Client id (optional)'
+            Visible = False
+          end
+          object edtIssuer: TEdit
+            Left = 376
+            Top = 42
+            Width = 215
+            Height = 23
+            Anchors = [akLeft, akTop, akRight]
+            TabOrder = 4
+            TextHint = 'Its authorization server (https://...)'
+            Visible = False
+          end
+          object btnLogout: TButton
+            Left = 597
+            Top = 41
+            Width = 81
+            Height = 25
+            Anchors = [akTop, akRight]
+            Caption = 'Log out'
+            TabOrder = 5
+            Visible = False
+            OnClick = btnLogoutClick
           end
           object memHeaders: TMemo
             Left = 96
@@ -1224,7 +1269,7 @@ object frmMain: TfrmMain
             Height = 65
             Anchors = [akLeft, akTop, akRight, akBottom]
             ScrollBars = ssVertical
-            TabOrder = 2
+            TabOrder = 6
             WordWrap = False
           end
         end

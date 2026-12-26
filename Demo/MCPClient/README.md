@@ -58,6 +58,7 @@ arguments). Each section prints the typed result the client produced.
 --issuer URL        the authorization server --client-id belongs to
 --client-secret S   its secret, if it has one
 --client-metadata U https URL of a client metadata document
+--store FILE        keep the login in FILE, encrypted for this Windows user
 --redirect-host H   127.0.0.1 (default) or localhost
 --redirect-port N   port of the redirect URI (default: any free one)
 --list              only list tools/resources/prompts, then stop
@@ -113,8 +114,8 @@ authorization server:
    ```
 
 The server answers the first request with 401, the browser opens the login
-page, and once you have signed in the tour goes on. The token is kept in memory
-only, so each run signs in again. When something is wrong the demo prints the
+page, and once you have signed in the tour goes on. Each run signs in
+again, unless `--store login.dat` keeps the login; delete the file to log out. When something is wrong the demo prints the
 stage that failed, e.g. `Not authorized (Discovery): ...`.
 
 Microsoft Entra ID does not declare its PKCE support, which the client insists

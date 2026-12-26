@@ -164,7 +164,11 @@ type
     pcTransport: TPageControl;
     tsHTTP: TTabSheet;
     lblURL: TLabel;
-    lblToken: TLabel;
+    lblAuthorization: TLabel;
+    cbbAuthorization: TComboBox;
+    edtIssuer: TEdit;
+    edtClientId: TEdit;
+    btnLogout: TButton;
     lblHeaders: TLabel;
     edtURL: TEdit;
     edtToken: TEdit;
@@ -201,6 +205,8 @@ type
     procedure actProfileImportExecute(Sender: TObject);
     procedure actExportExecute(Sender: TObject);
     procedure btnBrowseClick(Sender: TObject);
+    procedure cbbAuthorizationChange(Sender: TObject);
+    procedure btnLogoutClick(Sender: TObject);
     procedure actConnectExecute(Sender: TObject);
     procedure actDisconnectExecute(Sender: TObject);
     procedure actRefreshExecute(Sender: TObject);
@@ -295,6 +301,11 @@ type
     procedure ShowProfiles;
     function ReadSettings: TExplorerSettings;
     procedure ShowSettings(const ASettings: TExplorerSettings);
+
+    /// <summary>
+    ///   Shows the fields of the authorization that is selected.
+    /// </summary>
+    procedure ShowAuthorization;
     procedure UpdateControls;
     procedure SetStatus(const AText: string);
     procedure Log(const AMessage: string);
@@ -612,7 +623,10 @@ begin
   begin
     Result.Transport := TExplorerTransport.HTTP;
     Result.URL := Trim(edtURL.Text);
+    Result.Authorization := TExplorerAuthorization(cbbAuthorization.ItemIndex);
     Result.Token := Trim(edtToken.Text);
+    Result.ClientId := Trim(edtClientId.Text);
+    Result.Issuer := Trim(edtIssuer.Text);
     Result.Headers := MemoLines(memHeaders);
   end;
 end;
@@ -635,9 +649,35 @@ begin
   begin
     pcTransport.ActivePage := tsHTTP;
     edtURL.Text := ASettings.URL;
+    cbbAuthorization.ItemIndex := Ord(ASettings.Authorization);
     edtToken.Text := ASettings.Token;
+    edtClientId.Text := ASettings.ClientId;
+    edtIssuer.Text := ASettings.Issuer;
+    ShowAuthorization;
     memHeaders.Text := string.Join(sLineBreak, ASettings.Headers);
   end;
+end;
+
+procedure TfrmMain.ShowAuthorization;
+var
+  LOAuth: Boolean;
+begin
+  LOAuth := cbbAuthorization.ItemIndex = Ord(TExplorerAuthorization.OAuth);
+  edtToken.Visible := not LOAuth;
+  edtIssuer.Visible := LOAuth;
+  edtClientId.Visible := LOAuth;
+  btnLogout.Visible := LOAuth;
+end;
+
+procedure TfrmMain.cbbAuthorizationChange(Sender: TObject);
+begin
+  ShowAuthorization;
+end;
+
+procedure TfrmMain.btnLogoutClick(Sender: TObject);
+begin
+  TExplorerConnection.Logout(Trim(edtURL.Text));
+  Log('Logged out of ' + Trim(edtURL.Text) + '. The browser may still be signed in');
 end;
 
 procedure TfrmMain.LoadConfig;

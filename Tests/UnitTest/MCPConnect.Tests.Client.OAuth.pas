@@ -30,6 +30,7 @@ uses
   MCPConnect.Client,
   MCPConnect.Client.Auth,
   MCPConnect.Client.Auth.Loopback,
+  MCPConnect.Client.Auth.Store,
   MCPConnect.Client.Transport.HTTP;
 
 type
@@ -130,8 +131,27 @@ type
     /// </summary>
     Delay: Integer;
     RedirectURI: string;
+
+    /// <summary>
+    ///   What Start was given last.
+    /// </summary>
+    Registered: string;
     constructor Create;
-    function Start: IMCPLoginSession;
+    function Start(const ARedirectURI: string): IMCPLoginSession;
+  end;
+
+  /// <summary>
+  ///   A store in memory, which outlives the authorizers.
+  /// </summary>
+  TFakeStore = class(TInterfacedObject, IMCPTokenStore)
+  public
+    Values: TDictionary<string, string>;
+    Broken: Boolean;
+    constructor Create;
+    destructor Destroy; override;
+    function Load(const AKey: string): string;
+    procedure Save(const AKey, AValue: string);
+    procedure Delete(const AKey: string);
   end;
 
   [TestFixture]
@@ -189,6 +209,16 @@ type
     FAuthorizer: TMCPOAuthAuthorizer;
     FKeep: IMCPAuthorizer;
     FChallenge: TMCPAuthChallenge;
+    FStore: TFakeStore;
+    FKeepStore: IMCPTokenStore;
+    FKeepAgent: IMCPLoginAgent;
+    FTrace: string;
+
+    /// <summary>
+    ///   Another run of the application: what is not in the store is lost.
+    /// </summary>
+    procedure NewRun(AKnownClient: Boolean = True);
+    procedure CollectTrace;
     function Handle: Boolean;
     function Token: string;
 
@@ -374,6 +404,36 @@ type
     [Test]
     procedure TestOfflineAccessNotOnItsOwn;
 
+    // Keeping it
+    [Test]
+    procedure TestStoredToken;
+    [Test]
+    procedure TestStoredTokenExpired;
+    [Test]
+    procedure TestStoredTokenRefused;
+    [Test]
+    procedure TestStoreAfterRefresh;
+    [Test]
+    procedure TestStoreSharedWithAnotherProcess;
+    [Test]
+    procedure TestStoreAfterLogout;
+    [Test]
+    procedure TestStoredRegistration;
+    [Test]
+    procedure TestStoredRegistrationIsDropped;
+    [Test]
+    procedure TestStoreIsBroken;
+    [Test]
+    [TestCase('garbage', '"token_endpoint"|x', '|')]
+    [TestCase('not JSON', '{|', '|')]
+    [TestCase('endpoint', '127.0.0.1|evil.example.com', '|')]
+    procedure TestStoredTokenUnusable(const ACut, APaste: string);
+
+    [Test]
+    procedure TestTraceHasNoSecrets;
+    [Test]
+    procedure TestTraceOfARegistration;
+
     // Asking for more scopes
     [Test]
     procedure TestStepUp;
@@ -417,6 +477,26 @@ type
     procedure TestPortIsKept;
   end;
 
+  [TestFixture]
+  TMCPProtectedFileStoreTest = class
+  private
+    FFileName: string;
+    FStore: IMCPTokenStore;
+  public
+    [Setup]
+    procedure Setup;
+    [TearDown]
+    procedure TearDown;
+    [Test]
+    procedure TestRoundTrip;
+    [Test]
+    procedure TestFileIsEncrypted;
+    [Test]
+    procedure TestDamagedFile;
+    [Test]
+    procedure TestLockedFileIsNotReplaced;
+  end;
+
   /// <summary>
   ///   Everything together: TMCPClient, the loopback login, and a protected server of this library.
   /// </summary>
@@ -432,7 +512,7 @@ type
 implementation
 
 uses
-  System.Math, System.Net.HttpClient, System.Net.URLClient,
+  System.Math, System.IOUtils, System.Net.HttpClient, System.Net.URLClient,
 
   JRPC.Core,
 
@@ -687,16 +767,51 @@ begin
     Result := FAgent.Tamper(Result);
 end;
 
+constructor TFakeStore.Create;
+begin
+  inherited Create;
+  Values := TDictionary<string, string>.Create;
+end;
+
+destructor TFakeStore.Destroy;
+begin
+  Values.Free;
+  inherited;
+end;
+
+function TFakeStore.Load(const AKey: string): string;
+begin
+  if Broken then
+    raise Exception.Create('no disk');
+  if not Values.TryGetValue(AKey, Result) then
+    Result := '';
+end;
+
+procedure TFakeStore.Save(const AKey, AValue: string);
+begin
+  if Broken then
+    raise Exception.Create('no disk');
+  Values.AddOrSetValue(AKey, AValue);
+end;
+
+procedure TFakeStore.Delete(const AKey: string);
+begin
+  if Broken then
+    raise Exception.Create('no disk');
+  Values.Remove(AKey);
+end;
+
 constructor TFakeLoginAgent.Create;
 begin
   inherited Create;
   RedirectURI := 'http://127.0.0.1:9/callback';
 end;
 
-function TFakeLoginAgent.Start: IMCPLoginSession;
+function TFakeLoginAgent.Start(const ARedirectURI: string): IMCPLoginSession;
 var
   LSession: TFakeLoginSession;
 begin
+  Registered := ARedirectURI;
   LSession := TFakeLoginSession.Create;
   LSession.FAgent := Self;
   Result := LSession;
@@ -784,6 +899,10 @@ procedure TMCPOAuthAuthorizerTest.Setup;
 begin
   FAuth := TFakeAuthServer.Create;
   FAgent := TFakeLoginAgent.Create;
+  FKeepAgent := FAgent;
+  FStore := TFakeStore.Create;
+  FKeepStore := FStore;
+  FTrace := '';
   FAuthorizer := TMCPOAuthAuthorizer.Create(FAgent);
   FKeep := FAuthorizer;
   FAuthorizer.AddClient(FAuth.URL, 'my-app');
@@ -799,6 +918,9 @@ begin
   FAuthorizer := nil;
   FKeep := nil;
   FAgent := nil;
+  FKeepAgent := nil;
+  FStore := nil;
+  FKeepStore := nil;
   FreeAndNil(FAuth);
 end;
 
@@ -1563,6 +1685,202 @@ begin
   Assert.IsFalse(FAuth.Asked.ContainsKey('scope'));
 end;
 
+procedure TMCPOAuthAuthorizerTest.NewRun(AKnownClient: Boolean);
+begin
+  FAuthorizer := TMCPOAuthAuthorizer.Create(FAgent);
+  FKeep := FAuthorizer;
+  FAuthorizer.Store := FStore;
+  if AKnownClient then
+    FAuthorizer.AddClient(FAuth.URL, 'my-app');
+end;
+
+procedure TMCPOAuthAuthorizerTest.CollectTrace;
+begin
+  FAuthorizer.OnTrace :=
+    procedure(const AEvent: TMCPTraceEvent)
+    var
+      LHeader: TPair<string, string>;
+    begin
+      FTrace := FTrace + Format('%d %s %s %d %s', [Ord(AEvent.Kind), AEvent.Method, AEvent.URL, AEvent.StatusCode, AEvent.Text]);
+      for LHeader in AEvent.Headers do
+        FTrace := FTrace + ' ' + LHeader.Key + ': ' + LHeader.Value;
+      FTrace := FTrace + sLineBreak;
+    end;
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestStoredToken;
+begin
+  NewRun;
+  LoginWithRefresh(3600);
+  NewRun;
+  Assert.AreEqual('first', Token);
+  Assert.AreEqual('', FAuthorizer.AccessToken('https://other.example.com/mcp', Never()));
+  Assert.AreEqual(1, FAgent.Logins);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestStoredTokenExpired;
+begin
+  NewRun;
+  LoginWithRefresh(1);
+  Sleep(2100);
+  // Not even the client id is needed: the token knows whose it is
+  NewRun(False);
+  Assert.AreEqual('renewed', Token);
+  Assert.AreEqual('my-app', FAuth.Redeemed['client_id']);
+  Assert.AreEqual(1, FAgent.Logins);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestStoredTokenRefused;
+begin
+  NewRun;
+  Handle;
+  NewRun;
+  // However recent, the login was not of this run
+  FChallenge.Token := Token;
+  Assert.AreEqual('good', FChallenge.Token);
+  Assert.IsTrue(Handle);
+  Assert.AreEqual(2, FAgent.Logins);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestStoreAfterRefresh;
+begin
+  NewRun;
+  LoginWithRefresh(3600);
+  FAuth.RefreshAnswers := ['{"access_token":"second","expires_in":3600,"refresh_token":"r2"}'];
+  Assert.IsTrue(Handle);
+  NewRun;
+  Assert.AreEqual('second', Token);
+  Assert.Contains(FStore.Values['token:' + FChallenge.ResourceURL], '"r2"');
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestStoreSharedWithAnotherProcess;
+var
+  LOther: TMCPOAuthAuthorizer;
+  LKeep: IMCPAuthorizer;
+begin
+  NewRun;
+  LoginWithRefresh(2);
+  LOther := FAuthorizer;
+  LKeep := FKeep;
+  NewRun;
+  Assert.AreEqual('first', Token);
+
+  // "r1" is spent by the first of the two
+  FAuth.RefreshAnswers := ['{"access_token":"second","expires_in":3600,"refresh_token":"r2"}'];
+  Sleep(3100);
+  Assert.AreEqual('second', Token);
+  FAuth.RefreshToken := 'r2';
+  Assert.AreEqual('second', LOther.AccessToken(FChallenge.ResourceURL, Never()));
+  Assert.AreEqual(1, FAuth.Refreshes);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestStoreAfterLogout;
+begin
+  NewRun;
+  Handle;
+  Assert.AreEqual(1, Integer(FStore.Values.Count));
+  // From a run that has not used the token yet
+  NewRun;
+  FAuthorizer.Logout(FChallenge.ResourceURL);
+  Assert.AreEqual(0, Integer(FStore.Values.Count));
+  Assert.AreEqual('', Token);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestStoredRegistration;
+begin
+  FAuth.OfferRegistration;
+  NewRun(False);
+  Handle;
+  FAuthorizer.Logout(FChallenge.ResourceURL);
+  Assert.AreEqual('', FAgent.Registered);
+
+  NewRun(False);
+  Assert.IsTrue(Handle);
+  Assert.AreEqual(1, FAuth.Registrations);
+  Assert.AreEqual('dyn-1', FAuth.Asked['client_id']);
+  Assert.AreEqual('http://127.0.0.1:9/callback', FAgent.Registered);
+
+  // A client registered by hand is not tied to it
+  FAuthorizer.Logout(FChallenge.ResourceURL);
+  NewRun(True);
+  Assert.IsTrue(Handle);
+  Assert.AreEqual('', FAgent.Registered);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestStoredRegistrationIsDropped;
+begin
+  FAuth.OfferRegistration;
+  NewRun(False);
+  FAuth.Refusal := 'error=unauthorized_client';
+  Assert.WillRaise(
+    procedure
+    begin
+      Handle;
+    end, EMCPAuthorizationError);
+  Assert.AreEqual(0, Integer(FStore.Values.Count));
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestStoreIsBroken;
+begin
+  NewRun;
+  CollectTrace;
+  FStore.Broken := True;
+  Assert.IsTrue(Handle);
+  Assert.AreEqual('good', Token);
+  Assert.Contains(FTrace, 'no disk');
+  // But a logout that did not happen must not look like one
+  Assert.WillRaise(
+    procedure
+    begin
+      FAuthorizer.Logout(FChallenge.ResourceURL);
+    end);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestStoredTokenUnusable(const ACut, APaste: string);
+var
+  LKey: string;
+begin
+  NewRun;
+  LoginWithRefresh(3600);
+  LKey := 'token:' + FChallenge.ResourceURL;
+  FStore.Values[LKey] := FStore.Values[LKey].Replace('\/', '/').Replace(ACut, APaste);
+  NewRun;
+  Assert.AreEqual('', Token);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestTraceHasNoSecrets;
+var
+  LSecret: string;
+begin
+  FAuthorizer := TMCPOAuthAuthorizer.Create(FAgent);
+  FKeep := FAuthorizer;
+  FAuthorizer.AddClient(FAuth.URL, 'app', 'client-pw');
+  CollectTrace;
+  LoginWithRefresh(3600);
+  FAuth.Change(SERVER_DOC, '{', '{"token_endpoint_auth_methods_supported":["client_secret_post"],');
+  LSecret := FAuth.Redeemed['code_verifier'];
+  Assert.IsTrue(Handle);
+
+  Assert.Contains(FTrace, 'POST ' + FAuth.URL('/token') + ' 0 grant_type=authorization_code&code=***&redirect_uri=');
+  Assert.Contains(FTrace, 'grant_type=refresh_token&refresh_token=***');
+  Assert.Contains(FTrace, '{"access_token":"***","token_type":"Bearer","expires_in":3600,"refresh_token":"***"}');
+  Assert.Contains(FTrace, 'Authorization: Basic ***');
+  Assert.Contains(FTrace, '"code_challenge_methods_supported":["S256"]');
+  Assert.IsFalse(FTrace.Contains(LSecret), 'verifier');
+  for LSecret in ['"first"', '"r1"', '=r1', 'renewed', TFakeAuthServer.CODE, 'client-pw', 'YXBw'] do
+    Assert.IsFalse(FTrace.Contains(LSecret), LSecret);
+end;
+
+procedure TMCPOAuthAuthorizerTest.TestTraceOfARegistration;
+begin
+  UseRegistration;
+  CollectTrace;
+  FAuth.RegisterExtra := ',"client_secret":"s3cret","registration_access_token":"rat"';
+  Handle;
+  Assert.Contains(FTrace, '"client_id":"dyn-1","client_secret":"***","registration_access_token":"***"');
+  Assert.IsFalse(FTrace.Contains('s3cret'));
+end;
+
 procedure TMCPOAuthAuthorizerTest.TestStepUp;
 begin
   Handle;
@@ -1691,7 +2009,7 @@ begin
       begin
       end;
     // OnOpenBrowser is read by Start
-    LSession := LKeep.Start;
+    LSession := LKeep.Start('');
     LRedirectURI := LSession.RedirectURI;
     LThread := TThread.CreateAnonymousThread(
       procedure
@@ -1763,7 +2081,7 @@ begin
   LLogin := TMCPLoopbackLogin.Create;
   LKeep := LLogin;
   LLogin.OnOpenBrowser := procedure(AURL: string) begin end;
-  LSession := LKeep.Start;
+  LSession := LKeep.Start('');
   Assert.WillRaise(
     procedure
     begin
@@ -1778,11 +2096,11 @@ var
 begin
   LLogin := TMCPLoopbackLogin.Create;
   LKeep := LLogin;
-  Assert.IsMatch('^http://127\.0\.0\.1:[1-9]\d*/callback$', LKeep.Start.RedirectURI);
+  Assert.IsMatch('^http://127\.0\.0\.1:[1-9]\d*/callback$', LKeep.Start('').RedirectURI);
 
   LLogin.Host := 'localhost';
   LLogin.Path := '/oauth/done';
-  Assert.IsMatch('^http://localhost:[1-9]\d*/oauth/done$', LKeep.Start.RedirectURI);
+  Assert.IsMatch('^http://localhost:[1-9]\d*/oauth/done$', LKeep.Start('').RedirectURI);
 end;
 
 procedure TMCPLoopbackLoginTest.TestHostHasToBeLoopback;
@@ -1803,31 +2121,108 @@ var
 begin
   LLogin := TMCPLoopbackLogin.Create;
   LKeep := LLogin;
-  LFirst := LKeep.Start;
+  LFirst := LKeep.Start('');
   LLogin.Port := TURI.Create(LFirst.RedirectURI).Port;
-  Assert.WillRaise(procedure begin LKeep.Start end, EMCPAuthorizationError);
+  Assert.WillRaise(procedure begin LKeep.Start('') end, EMCPAuthorizationError);
 
   // Free again once the login is over
   LFirst := nil;
-  Assert.WillNotRaise(procedure begin LKeep.Start end);
+  Assert.WillNotRaise(procedure begin LKeep.Start('') end);
 end;
 
 procedure TMCPLoopbackLoginTest.TestPortIsKept;
 var
+  LLogin: TMCPLoopbackLogin;
   LKeep: IMCPLoginAgent;
   LFirst, LSecond: IMCPLoginSession;
   LURI: string;
 begin
-  LKeep := TMCPLoopbackLogin.Create;
-  LFirst := LKeep.Start;
+  LLogin := TMCPLoopbackLogin.Create;
+  LKeep := LLogin;
+  LFirst := LKeep.Start('');
   LURI := LFirst.RedirectURI;
   LFirst := nil;
-  LFirst := LKeep.Start;
+  LFirst := LKeep.Start(LURI);
   Assert.AreEqual(LURI, LFirst.RedirectURI);
 
-  // Two at once: another port rather than an error
-  LSecond := LKeep.Start;
+  // Taken: another port rather than an error
+  LSecond := LKeep.Start(LURI);
   Assert.AreNotEqual(LURI, LSecond.RedirectURI);
+
+  LFirst := nil;
+  LLogin.Path := '/elsewhere';
+  LFirst := LKeep.Start(LURI);
+  Assert.EndsWith('/elsewhere', LFirst.RedirectURI);
+end;
+
+{ TMCPProtectedFileStoreTest }
+
+procedure TMCPProtectedFileStoreTest.Setup;
+begin
+  FFileName := TPath.Combine(TPath.Combine(TPath.GetTempPath, TPath.GetGUIDFileName), 'logins.dat');
+  FStore := TMCPProtectedFileStore.Create(FFileName);
+end;
+
+procedure TMCPProtectedFileStoreTest.TearDown;
+begin
+  FStore := nil;
+  if TDirectory.Exists(TPath.GetDirectoryName(FFileName)) then
+    TDirectory.Delete(TPath.GetDirectoryName(FFileName), True);
+end;
+
+procedure TMCPProtectedFileStoreTest.TestRoundTrip;
+var
+  LOther: IMCPTokenStore;
+  LValue: string;
+begin
+  Assert.AreEqual('', FStore.Load('a'));
+  FStore.Delete('a');
+  Assert.IsFalse(TFile.Exists(FFileName));
+
+  LValue := '{"x":"' + #$20AC + '"}';
+  FStore.Save('a', 'old');
+  FStore.Save('a', LValue);
+  LOther := TMCPProtectedFileStore.Create(FFileName);
+  LOther.Save('b', '2');
+  Assert.AreEqual(LValue, FStore.Load('a'));
+  Assert.AreEqual('2', FStore.Load('b'));
+
+  FStore.Delete('a');
+  Assert.AreEqual('', LOther.Load('a'));
+  Assert.AreEqual('2', LOther.Load('b'));
+end;
+
+procedure TMCPProtectedFileStoreTest.TestFileIsEncrypted;
+var
+  LText: string;
+begin
+  FStore.Save('token:https://example.com', 'super-secret');
+  LText := TEncoding.ANSI.GetString(TFile.ReadAllBytes(FFileName));
+  Assert.IsFalse(LText.Contains('super-secret'));
+  Assert.IsFalse(LText.Contains('example.com'));
+end;
+
+procedure TMCPProtectedFileStoreTest.TestDamagedFile;
+begin
+  FStore.Save('a', '1');
+  TFile.WriteAllText(FFileName, 'garbage');
+  Assert.WillRaise(procedure begin FStore.Load('a') end);
+  FStore.Save('b', '2');
+  Assert.AreEqual('2', FStore.Load('b'));
+end;
+
+procedure TMCPProtectedFileStoreTest.TestLockedFileIsNotReplaced;
+var
+  LLock: TFileStream;
+begin
+  FStore.Save('a', '1');
+  LLock := TFileStream.Create(FFileName, fmOpenReadWrite or fmShareExclusive);
+  try
+    Assert.WillRaise(procedure begin FStore.Save('b', '2') end);
+  finally
+    LLock.Free;
+  end;
+  Assert.AreEqual('1', FStore.Load('a'));
 end;
 
 { TMCPOAuthEndToEndTest }
@@ -1928,6 +2323,7 @@ initialization
   TDUnitX.RegisterTestFixture(TMCPOAuthURLTest);
   TDUnitX.RegisterTestFixture(TMCPOAuthAuthorizerTest);
   TDUnitX.RegisterTestFixture(TMCPLoopbackLoginTest);
+  TDUnitX.RegisterTestFixture(TMCPProtectedFileStoreTest);
   TDUnitX.RegisterTestFixture(TMCPOAuthEndToEndTest);
 
 end.

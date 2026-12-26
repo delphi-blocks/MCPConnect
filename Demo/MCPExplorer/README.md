@@ -33,7 +33,12 @@ the client units straight from `..\..\Source`: there is nothing to install.
 ## Run
 
 **HTTP**: start `MCPServerIndy.exe` and press Start there, then press Connect
-here. The bearer token is optional; extra headers go one `Name=Value` per line.
+here. **Authorization** is a bearer token,
+optional, or an **OAuth login**: when the server asks for it, the browser opens and Connect goes
+on once you have signed in. The client registers itself if the authorization server lets it;
+otherwise type the client id you registered and the address of that server. The login is kept in
+`%APPDATA%\MCPExplorer\logins.dat`, encrypted with your Windows account, until **Log out**. Extra
+headers go one `Name=Value` per line.
 
 **stdio**: the default command, `MCPServerStdio.exe`, is the demo server in the
 same folder. Any other server is a command plus its arguments, one per line and
@@ -163,6 +168,7 @@ up, a transport failure.
 - **Filter** searches the method, the event and the whole text.
 - **Save** writes the rows shown as JSON Lines. Credentials in the headers are
   masked, the messages, the URL and stderr are not: look before you share the file.
+- The requests of an OAuth login are there too, with the tokens, codes and secrets masked.
 - The rows stay after a disconnection, or a connection that failed, until Clear. The
   newest 5000 are kept.
 
@@ -181,7 +187,7 @@ up, a transport failure.
 | `MCPExplorer.Config.pas` | the profiles, a `TJSONFile` |
 | `MCPExplorer.ClientConfig.pas` | the servers of another MCP client, a `TJSONFile` |
 | `MCPExplorer.Definitions.pas` | the exported definitions, a `TJSONFile` |
-| `MCPExplorer.Secrets.pas` | a Neon custom serializer that encrypts a member with DPAPI |
+| `MCPExplorer.Secrets.pas` | a Neon custom serializer that encrypts a member with DPAPI (`TMCPDataProtection`) |
 | `MCPExplorer.Describe.pas` | turns a tool, a resource or a prompt into text |
 | `MCPExplorer.CallEvents.pas` | the progress and the log messages of a call as text, with no VCL |
 | `MCPExplorer.Content.pas` | turns contents, prompt messages and errors into text, with no VCL |

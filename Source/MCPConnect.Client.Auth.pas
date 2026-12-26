@@ -35,7 +35,7 @@ interface
 
 uses
   System.SysUtils, System.Classes, System.JSON, System.SyncObjs,
-  System.Generics.Collections, System.Net.URLClient,
+  System.Generics.Collections, System.Net.URLClient, System.Diagnostics,
 
   JRPC.Core,
 
@@ -146,7 +146,29 @@ type
     /// <summary>
     ///   Gets ready to receive the answer: the redirect URI has to be known before the login page is asked for.
     /// </summary>
-    function Start: IMCPLoginSession;
+    /// <param name="ARedirectURI">
+    ///   The one the client registered itself with, empty if it did not. With another it has to register again: use it
+    ///   if possible, but there is no need to.
+    /// </param>
+    function Start(const ARedirectURI: string): IMCPLoginSession;
+  end;
+
+  /// <summary>
+  ///   Where TMCPOAuthAuthorizer keeps what it wants to find again at the next run: tokens, and the registrations of the
+  ///   client. TMCPProtectedFileStore (MCPConnect.Client.Auth.Store) is one, for Windows.
+  /// </summary>
+  /// <remarks>
+  ///   The values are secrets: whoever reads one can act as the user. Called from several threads. An exception does not
+  ///   end the call: the login goes on in memory, and OnTrace is told.
+  /// </remarks>
+  IMCPTokenStore = interface
+  ['{A7D1F0C4-83B2-4E5A-9C67-2F18D05B6E93}']
+    /// <summary>
+    ///   Empty when there is nothing under AKey.
+    /// </summary>
+    function Load(const AKey: string): string;
+    procedure Save(const AKey, AValue: string);
+    procedure Delete(const AKey: string);
   end;
 
   /// <summary>
@@ -223,7 +245,8 @@ type
   ///   thread, and calls refused together share one login.
   ///
   ///   A token is renewed without the user as long as the authorization server gives refresh tokens. The user is asked
-  ///   when that ends, and when an operation needs more scopes than the token has. Tokens are in memory only.
+  ///   when that ends, and when an operation needs more scopes than the token has. All is forgotten with the object, unless there is a
+  ///   Store.
   /// </remarks>
   TMCPOAuthAuthorizer = class(TInterfacedObject, IMCPAuthorizer)
   private type
@@ -240,6 +263,16 @@ type
       // What a dynamic registration was made for; it is good for nothing else
       RedirectURI: string;
       Scopes: TArray<string>;
+
+      /// <summary>
+      ///   The caller owns the result.
+      /// </summary>
+      function ToJSON: TJSONObject;
+
+      /// <summary>
+      ///   Without an Id when AJSON is no client; it may be nil.
+      /// </summary>
+      class function FromJSON(AJSON: TJSONObject): TClient; static;
     end;
 
     TResource = record
@@ -289,6 +322,18 @@ type
       LoginAt: UInt64;
       RetryAt: UInt64;
 
+      /// <summary>
+      ///   When the token was issued, in Unix seconds: the ticks mean nothing to another process.
+      /// </summary>
+      IssuedTime: Int64;
+
+      function ToText: string;
+
+      /// <summary>
+      ///   False when AText is no token. An access token that has expired is left out.
+      /// </summary>
+      function FromText(const AText: string): Boolean;
+
       function Age: Int64;
       function Expired: Boolean;
       function AboutToExpire: Boolean;
@@ -303,6 +348,10 @@ type
     FLoginLock: TCriticalSection;
     FTokensLock: TCriticalSection;
     FTokens: TDictionary<string, TToken>;
+    // The servers the store has been asked about. Guarded by FTokensLock.
+    FLoaded: TDictionary<string, Boolean>;
+    FStore: IMCPTokenStore;
+    FTracer: TMCPTracer;
     FLoginTimeout: Cardinal;
     FRequestTimeout: Cardinal;
     FLoginInterval: Cardinal;
@@ -328,6 +377,33 @@ type
     class function ErrorOf(AAnswer: TJSONObject; var AProblem: string): string; static;
 
     procedure SetClientMetadataURL(const AValue: string);
+    function GetOnTrace: TMCPTraceHandler;
+    procedure SetOnTrace(const AValue: TMCPTraceHandler);
+
+    /// <summary>
+    ///   ABody, a form or a JSON object, with *** for every value that is not known to be harmless.
+    /// </summary>
+    class function MaskedBody(const ABody: string): string; static;
+    procedure Trace(AKind: TMCPTraceKind; AExchange: Integer; const AWatch: TStopwatch; const AText: string);
+
+    // The store, which may be missing and may fail. ReadStore returns an empty string for both.
+    function ReadStore(const AKey: string): string;
+    procedure WriteStore(const AKey, AValue: string);
+
+    /// <summary>
+    ///   The token in the store, if it can be used for AResourceURL.
+    /// </summary>
+    function ReadToken(const AResourceURL: string; out AToken: TToken): Boolean;
+
+    /// <summary>
+    ///   Takes over a token that another process got after AToken. False when there is none.
+    /// </summary>
+    function TakeNewerToken(const AResourceURL: string; const AToken: TToken; out ANewer: TToken): Boolean;
+
+    /// <summary>
+    ///   The last registration with AIssuer, from this run or an earlier one.
+    /// </summary>
+    function FindRegistration(const AIssuer: string; out AClient: TClient): Boolean;
 
     /// <summary>
     ///   Gets or, with ABody, posts to AURL. Returns the JSON object of the answer, nil when there is none; the caller
@@ -413,13 +489,26 @@ type
     property ClientMetadataURL: string read FClientMetadataURL write SetClientMetadataURL;
 
     /// <summary>
-    ///   Forgets the token for a server: the next request signs in again. The authorization server is not told, and the
-    ///   browser may still be signed in there.
+    ///   Forgets the token for a server, in the Store too: the next request signs in again. The authorization server is
+    ///   not told, and the browser may still be signed in there. Raises when the Store does.
     /// </summary>
     procedure Logout(const AResourceURL: string);
 
     function AccessToken(const AResourceURL: string; const ACancelled: TMCPCancelCheck): string;
     function HandleChallenge(const AChallenge: TMCPAuthChallenge; const ACancelled: TMCPCancelCheck): Boolean;
+
+    /// <summary>
+    ///   Where tokens and registrations are kept between runs; nil, the default, to keep them in memory. Set it before
+    ///   the first request.
+    /// </summary>
+    property Store: IMCPTokenStore read FStore write FStore;
+
+    /// <summary>
+    ///   Told about the requests to the authorization server, as TMCPClient.OnTrace is about those to the MCP server.
+    ///   The same handler can take both. The tokens, codes and secrets in them are masked. A failure of the Store is
+    ///   reported as well.
+    /// </summary>
+    property OnTrace: TMCPTraceHandler read GetOnTrace write SetOnTrace;
 
     property LoginTimeout: Cardinal read FLoginTimeout write FLoginTimeout;
     property RequestTimeout: Cardinal read FRequestTimeout write FRequestTimeout;
@@ -478,6 +567,7 @@ resourcestring
   SMCPAuthTokenRejected = 'The server [%s] refuses the token the user has just signed in for: %s';
   SMCPAuthScopeRejected = 'The server [%s] needs the scope "%s", and the token still does not have it after the user ' +
     'has signed in for it. Logout starts over';
+  SMCPAuthStoreFailed = 'The token store failed: %s';
   SMCPAuthNotJSON = 'the answer is not a JSON object';
   SMCPAuthTooLarge = 'the answer is too large';
   SMCPAuthCancelled = 'The login was cancelled';
@@ -485,13 +575,17 @@ resourcestring
 implementation
 
 uses
-  System.Math, System.NetEncoding, System.Hash, System.Net.HttpClient,
+  System.Math, System.DateUtils, System.NetEncoding, System.Hash, System.Net.HttpClient,
 
   MCPConnect.Security.Jwks;
 
 const
   RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
   OFFLINE_ACCESS = 'offline_access';
+
+  // The keys of the store: what follows is the URL of the MCP server, or the issuer
+  STORE_TOKEN = 'token:';
+  STORE_CLIENT = 'client:';
 
 {$IFDEF MSWINDOWS}
 const
@@ -730,7 +824,113 @@ begin
   Result.Challenge := ChallengeOf(Result.Verifier);
 end;
 
+function UnixNow: Int64;
+begin
+  Result := DateTimeToUnix(TTimeZone.Local.ToUniversalTime(Now));
+end;
+
+function ListToJSON(const AList: TArray<string>): TJSONArray;
+var
+  LItem: string;
+begin
+  Result := TJSONArray.Create;
+  for LItem in AList do
+    Result.Add(LItem);
+end;
+
+{ TMCPOAuthAuthorizer.TClient }
+
+function TMCPOAuthAuthorizer.TClient.ToJSON: TJSONObject;
+begin
+  Result := TJSONObject.Create;
+  Result.AddPair('issuer', Issuer);
+  Result.AddPair('client_id', Id);
+  Result.AddPair('client_secret', Secret);
+  Result.AddPair('auth_method', AuthMethod);
+  Result.AddPair('redirect_uri', RedirectURI);
+  Result.AddPair('scopes', ListToJSON(Scopes));
+end;
+
+class function TMCPOAuthAuthorizer.TClient.FromJSON(AJSON: TJSONObject): TClient;
+begin
+  Result := Default(TClient);
+  if not Assigned(AJSON) then
+    Exit;
+  Result.Issuer := Text(AJSON, 'issuer');
+  Result.Id := Text(AJSON, 'client_id');
+  Result.Secret := Text(AJSON, 'client_secret');
+  Result.AuthMethod := Text(AJSON, 'auth_method');
+  Result.RedirectURI := Text(AJSON, 'redirect_uri');
+  Result.Scopes := List(AJSON, 'scopes');
+end;
+
 { TMCPOAuthAuthorizer.TToken }
+
+function TMCPOAuthAuthorizer.TToken.ToText: string;
+var
+  LJSON: TJSONObject;
+begin
+  LJSON := TJSONObject.Create;
+  try
+    LJSON.AddPair('access_token', AccessToken);
+    LJSON.AddPair('refresh_token', RefreshToken);
+    LJSON.AddPair('issued', TJSONNumber.Create(IssuedTime));
+    LJSON.AddPair('lifetime', TJSONNumber.Create(Lifetime));
+    LJSON.AddPair('resource', Resource);
+    LJSON.AddPair('scopes', ListToJSON(Scopes));
+    // Of the server, what a refresh needs; a login asks for its metadata again
+    LJSON.AddPair('issuer', Server.Issuer);
+    LJSON.AddPair('token_endpoint', Server.TokenEndpoint);
+    LJSON.AddPair('auth_methods', ListToJSON(Server.AuthMethods));
+    LJSON.AddPair('client', Client.ToJSON);
+    Result := LJSON.ToJSON;
+  finally
+    LJSON.Free;
+  end;
+end;
+
+function TMCPOAuthAuthorizer.TToken.FromText(const AText: string): Boolean;
+var
+  LValue: TJSONValue;
+  LJSON: TJSONObject;
+  LElapsed: Int64;
+begin
+  Self := Default(TToken);
+  LValue := TJSONObject.ParseJSONValue(AText);
+  try
+    if not (LValue is TJSONObject) then
+      Exit(False);
+
+    LJSON := TJSONObject(LValue);
+    AccessToken := Text(LJSON, 'access_token');
+    RefreshToken := Text(LJSON, 'refresh_token');
+    Resource := Text(LJSON, 'resource');
+    Scopes := List(LJSON, 'scopes');
+    Server.Issuer := Text(LJSON, 'issuer');
+    Server.TokenEndpoint := Text(LJSON, 'token_endpoint');
+    Server.AuthMethods := List(LJSON, 'auth_methods');
+    if LJSON.Values['client'] is TJSONObject then
+      Client := TClient.FromJSON(TJSONObject(LJSON.Values['client']));
+    if LJSON.Values['issued'] is TJSONNumber then
+      IssuedTime := TJSONNumber(LJSON.Values['issued']).AsInt64;
+    if LJSON.Values['lifetime'] is TJSONNumber then
+      Lifetime := TJSONNumber(LJSON.Values['lifetime']).AsInt64;
+  finally
+    LValue.Free;
+  end;
+
+  // The ticks of this process, from what is left of the token
+  IssuedAt := TThread.GetTickCount64;
+  if Lifetime > 0 then
+  begin
+    LElapsed := Max(0, UnixNow - IssuedTime);
+    if LElapsed >= Lifetime then
+      AccessToken := ''
+    else
+      Lifetime := Lifetime - LElapsed;
+  end;
+  Result := (Client.Id <> '') and ((AccessToken <> '') or (RefreshToken <> ''));
+end;
 
 function TMCPOAuthAuthorizer.TToken.Age: Int64;
 begin
@@ -764,10 +964,14 @@ begin
   FLoginLock := TCriticalSection.Create;
   FTokensLock := TCriticalSection.Create;
   FTokens := TDictionary<string, TToken>.Create;
+  FLoaded := TDictionary<string, Boolean>.Create;
+  FTracer := TMCPTracer.Create;
 end;
 
 destructor TMCPOAuthAuthorizer.Destroy;
 begin
+  FTracer.Free;
+  FLoaded.Free;
   FTokens.Free;
   FTokensLock.Free;
   FLoginLock.Free;
@@ -868,6 +1072,158 @@ begin
   FClientMetadataURL := AValue;
 end;
 
+function TMCPOAuthAuthorizer.GetOnTrace: TMCPTraceHandler;
+begin
+  Result := FTracer.Handler;
+end;
+
+procedure TMCPOAuthAuthorizer.SetOnTrace(const AValue: TMCPTraceHandler);
+begin
+  FTracer.Handler := AValue;
+end;
+
+class function TMCPOAuthAuthorizer.MaskedBody(const ABody: string): string;
+const
+  MASK = '***';
+  // Of the requests and answers of the token and registration endpoints. What is not here is taken for a secret.
+  PLAIN: array[0..20] of string = ('grant_type', 'redirect_uri', 'resource', 'client_id', 'scope', 'token_type', 'expires_in',
+    'error', 'error_description', 'error_uri', 'client_name', 'redirect_uris', 'grant_types', 'response_types',
+    'token_endpoint_auth_method', 'application_type', 'client_id_issued_at', 'client_secret_expires_at', 'client_uri',
+    'logo_uri', 'contacts');
+
+  function IsPlain(const AName: string): Boolean;
+  var
+    LName: string;
+  begin
+    for LName in PLAIN do
+      if LName = AName then
+        Exit(True);
+    Result := False;
+  end;
+
+var
+  LValue: TJSONValue;
+  LPair: TJSONPair;
+  LField, LName: string;
+begin
+  if ABody = '' then
+    Exit('');
+
+  LValue := TJSONObject.ParseJSONValue(ABody);
+  try
+    if LValue is TJSONObject then
+    begin
+      for LPair in TJSONObject(LValue) do
+        if not IsPlain(LPair.JsonString.Value) then
+          LPair.JsonValue := TJSONString.Create(MASK);
+      Exit(LValue.ToJSON);
+    end;
+  finally
+    LValue.Free;
+  end;
+
+  // Neither: an error page of who knows whom
+  if not ABody.StartsWith('grant_type=') then
+    Exit(MASK);
+
+  Result := '';
+  for LField in ABody.Split(['&']) do
+  begin
+    LName := LField.Substring(0, LField.IndexOf('='));
+    if Result <> '' then
+      Result := Result + '&';
+    if IsPlain(LName) then
+      Result := Result + LField
+    else
+      Result := Result + LName + '=' + MASK;
+  end;
+end;
+
+procedure TMCPOAuthAuthorizer.Trace(AKind: TMCPTraceKind; AExchange: Integer; const AWatch: TStopwatch;
+  const AText: string);
+var
+  LEvent: TMCPTraceEvent;
+begin
+  LEvent := Default(TMCPTraceEvent);
+  LEvent.Kind := AKind;
+  LEvent.Exchange := AExchange;
+  LEvent.ElapsedMs := AWatch.ElapsedMilliseconds;
+  LEvent.Text := AText;
+  FTracer.Emit(LEvent);
+end;
+
+function TMCPOAuthAuthorizer.ReadStore(const AKey: string): string;
+begin
+  Result := '';
+  if Assigned(FStore) then
+  try
+    Result := FStore.Load(AKey);
+  except
+    on E: Exception do
+      FTracer.Emit(TMCPTraceKind.Failed, Format(SMCPAuthStoreFailed, [E.Message]));
+  end;
+end;
+
+procedure TMCPOAuthAuthorizer.WriteStore(const AKey, AValue: string);
+begin
+  if Assigned(FStore) then
+  try
+    if AValue = '' then
+      FStore.Delete(AKey)
+    else
+      FStore.Save(AKey, AValue);
+  except
+    // The user has signed in all the same, and it is good for this run
+    on E: Exception do
+      FTracer.Emit(TMCPTraceKind.Failed, Format(SMCPAuthStoreFailed, [E.Message]));
+  end;
+end;
+
+function TMCPOAuthAuthorizer.ReadToken(const AResourceURL: string; out AToken: TToken): Boolean;
+begin
+  // The refresh token goes to the endpoint found here: the same rules as when it came from the network
+  Result := AToken.FromText(ReadStore(STORE_TOKEN + AResourceURL)) and
+    TMCPOAuthURL.Covers(AToken.Resource, AResourceURL) and
+    (TMCPOAuthURL.Check(AToken.Server.TokenEndpoint, AResourceURL) = '');
+end;
+
+function TMCPOAuthAuthorizer.TakeNewerToken(const AResourceURL: string; const AToken: TToken;
+  out ANewer: TToken): Boolean;
+begin
+  Result := Assigned(FStore) and ReadToken(AResourceURL, ANewer) and (ANewer.IssuedTime > AToken.IssuedTime);
+  if not Result then
+    Exit;
+  // As if this process had renewed it: a login of its own still counts as recent
+  ANewer.Renewed := True;
+  ANewer.LoginAt := AToken.LoginAt;
+  Result := ReplaceToken(AResourceURL, AToken, ANewer);
+end;
+
+function TMCPOAuthAuthorizer.FindRegistration(const AIssuer: string; out AClient: TClient): Boolean;
+var
+  LIndex: Integer;
+  LValue: TJSONValue;
+begin
+  for LIndex := High(FRegistered) downto 0 do
+    if FRegistered[LIndex].Issuer = AIssuer then
+    begin
+      AClient := FRegistered[LIndex];
+      Exit(True);
+    end;
+
+  AClient := Default(TClient);
+  LValue := TJSONObject.ParseJSONValue(ReadStore(STORE_CLIENT + AIssuer));
+  try
+    if LValue is TJSONObject then
+      AClient := TClient.FromJSON(TJSONObject(LValue));
+  finally
+    LValue.Free;
+  end;
+  Result := (AClient.Id <> '') and (AClient.Issuer = AIssuer);
+  if Result then
+    FRegistered := FRegistered + [AClient];
+end;
+
 function TMCPOAuthAuthorizer.Request(const AURL, ABody: string; const AHeaders: TNetHeaders; out AStatus: Integer;
   out AProblem: string): TJSONObject;
 var
@@ -875,8 +1231,13 @@ var
   LResponse: IHTTPResponse;
   LSource: TStringStream;
   LHeaders: TNetHeaders;
+  LHeader: TNameValuePair;
   LValue: TJSONValue;
   LTooLarge: Boolean;
+  LText: string;
+  LEvent: TMCPTraceEvent;
+  LExchange: Integer;
+  LWatch: TStopwatch;
 begin
   Result := nil;
   AProblem := '';
@@ -905,6 +1266,26 @@ begin
 
     LHeaders := AHeaders + [TNameValuePair.Create('Accept', 'application/json')];
 
+    LExchange := TMCPTracer.NextExchange;
+    LWatch := TStopwatch.StartNew;
+    if FTracer.Active then
+    begin
+      LEvent := Default(TMCPTraceEvent);
+      LEvent.Kind := TMCPTraceKind.Sent;
+      LEvent.Exchange := LExchange;
+      LEvent.Method := 'GET';
+      if ABody <> '' then
+        LEvent.Method := 'POST';
+      LEvent.URL := AURL;
+      LEvent.Text := MaskedBody(ABody);
+      for LHeader in LHeaders do
+        if SameText(LHeader.Name, 'Authorization') then
+          LEvent.Headers := LEvent.Headers + [TPair<string, string>.Create(LHeader.Name, 'Basic ***')]
+        else
+          LEvent.Headers := LEvent.Headers + [TPair<string, string>.Create(LHeader.Name, LHeader.Value)];
+      FTracer.Emit(LEvent);
+    end;
+
     try
       if ABody = '' then
         LResponse := LHTTP.Get(AURL, nil, LHeaders)
@@ -918,10 +1299,31 @@ begin
       if LTooLarge then
       begin
         AProblem := SMCPAuthTooLarge;
+        Trace(TMCPTraceKind.Failed, LExchange, LWatch, AProblem);
         Exit;
       end;
 
-      LValue := TJSONObject.ParseJSONValue(LResponse.ContentAsString(TEncoding.UTF8));
+      LText := LResponse.ContentAsString(TEncoding.UTF8);
+      if FTracer.Active then
+      begin
+        LEvent := Default(TMCPTraceEvent);
+        LEvent.Kind := TMCPTraceKind.Response;
+        LEvent.Exchange := LExchange;
+        LEvent.ElapsedMs := LWatch.ElapsedMilliseconds;
+        LEvent.StatusCode := AStatus;
+        // A metadata document is public
+        LEvent.Text := LText;
+        if ABody <> '' then
+          LEvent.Text := MaskedBody(LText);
+        for LHeader in LResponse.Headers do
+          if SameText(LHeader.Name, 'Set-Cookie') then
+            LEvent.Headers := LEvent.Headers + [TPair<string, string>.Create(LHeader.Name, '***')]
+          else
+            LEvent.Headers := LEvent.Headers + [TPair<string, string>.Create(LHeader.Name, LHeader.Value)];
+        FTracer.Emit(LEvent);
+      end;
+
+      LValue := TJSONObject.ParseJSONValue(LText);
       if LValue is TJSONObject then
         Result := TJSONObject(LValue)
       else
@@ -941,6 +1343,7 @@ begin
           AProblem := SMCPAuthTooLarge
         else
           AProblem := E.Message;
+        Trace(TMCPTraceKind.Failed, LExchange, LWatch, AProblem);
       end;
     end;
   finally
@@ -979,6 +1382,7 @@ var
   LClient: TClient;
   LScope: string;
   LEnough: Boolean;
+  LJSON: TJSONObject;
 begin
   if FindClient(AServer.Issuer, Result) then
     Exit;
@@ -999,6 +1403,7 @@ begin
     raise EMCPAuthorizationError.Create(TMCPAuthStage.Registration, Format(SMCPAuthNoClient, [AServer.Issuer]));
   end;
 
+  FindRegistration(AServer.Issuer, LClient);
   for LClient in FRegistered do
     if (LClient.Issuer = AServer.Issuer) and (LClient.RedirectURI = ARedirectURI) then
     begin
@@ -1012,6 +1417,12 @@ begin
   CheckURL(AServer.RegistrationEndpoint, AServerURL, 'registration endpoint');
   Result := RegisterClient(AServer, ARedirectURI, AScopes);
   FRegistered := FRegistered + [Result];
+  LJSON := Result.ToJSON;
+  try
+    WriteStore(STORE_CLIENT + AServer.Issuer, LJSON.ToJSON);
+  finally
+    LJSON.Free;
+  end;
 end;
 
 function TMCPOAuthAuthorizer.RegisterClient(const AServer: TServer; const ARedirectURI: string;
@@ -1076,6 +1487,9 @@ var
   LClient: TClient;
   LKept: TArray<TClient>;
 begin
+  // The store has the last one only
+  if FindRegistration(AClient.Issuer, LClient) and (LClient.Id = AClient.Id) then
+    WriteStore(STORE_CLIENT + AClient.Issuer, '');
   LKept := [];
   for LClient in FRegistered do
     if (LClient.Issuer <> AClient.Issuer) or (LClient.Id <> AClient.Id) then
@@ -1088,6 +1502,9 @@ begin
   FTokensLock.Enter;
   try
     FTokens.Remove(AResourceURL);
+    FLoaded.AddOrSetValue(AResourceURL, True);
+    if Assigned(FStore) then
+      FStore.Delete(STORE_TOKEN + AResourceURL);
   finally
     FTokensLock.Leave;
   end;
@@ -1111,6 +1528,13 @@ begin
   FTokensLock.Enter;
   try
     Result := FTokens.TryGetValue(AResourceURL, AToken);
+    if not Result and Assigned(FStore) and not FLoaded.ContainsKey(AResourceURL) then
+    begin
+      FLoaded.Add(AResourceURL, True);
+      Result := ReadToken(AResourceURL, AToken);
+      if Result then
+        FTokens.Add(AResourceURL, AToken);
+    end;
   finally
     FTokensLock.Leave;
   end;
@@ -1127,7 +1551,12 @@ begin
     Result := FTokens.TryGetValue(AResourceURL, LCurrent) and (LCurrent.IssuedAt = AOld.IssuedAt) and
       (LCurrent.AccessToken = AOld.AccessToken);
     if Result then
+    begin
       FTokens[AResourceURL] := ANew;
+      if (ANew.IssuedTime <> AOld.IssuedTime) or (ANew.AccessToken <> AOld.AccessToken) or
+        (ANew.RefreshToken <> AOld.RefreshToken) then
+        WriteStore(STORE_TOKEN + AResourceURL, ANew.ToText);
+    end;
   finally
     FTokensLock.Leave;
   end;
@@ -1138,6 +1567,13 @@ var
   LToken: TToken;
   LRefused: Boolean;
 begin
+  // With rotation, a refresh token that another process has used is spent
+  if TakeNewerToken(AResourceURL, AToken, LToken) then
+    if LToken.AccessToken <> '' then
+      Exit(True)
+    else if LToken.RefreshToken <> '' then
+      Exit(Refresh(AResourceURL, LToken));
+
   LToken := AToken;
   LRefused := False;
   try
@@ -1149,6 +1585,10 @@ begin
   except
     on E: EMCPAuthorizationError do
     begin
+      // It was faster
+      if LRefused and TakeNewerToken(AResourceURL, AToken, LToken) then
+        Exit(LToken.AccessToken <> '');
+
       LToken := AToken;
       if E.OAuthError = 'invalid_client' then
         ForgetRegistration(AToken.Client);
@@ -1257,7 +1697,7 @@ begin
         Exit(False);
 
       // Not the token but the configuration is wrong - the audience, the issuer. The browser would open again and again.
-      if not LToken.Expired and (TThread.GetTickCount64 - LToken.LoginAt < UInt64(FLoginInterval) * 1000) then
+      if not LToken.Expired and (LToken.LoginAt > 0) and (TThread.GetTickCount64 - LToken.LoginAt < UInt64(FLoginInterval) * 1000) then
       begin
         LReason := AChallenge.ErrorDescription;
         if LReason = '' then
@@ -1280,6 +1720,7 @@ begin
     FTokensLock.Enter;
     try
       FTokens.AddOrSetValue(AChallenge.ResourceURL, LNew);
+      WriteStore(STORE_TOKEN + AChallenge.ResourceURL, LNew.ToText);
     finally
       FTokensLock.Leave;
     end;
@@ -1443,7 +1884,11 @@ begin
   if (Length(LScopes) > 0) and Contains(LServer.Scopes, OFFLINE_ACCESS) and not Contains(LScopes, OFFLINE_ACCESS) then
     LScopes := LScopes + [OFFLINE_ACCESS];
 
-  LSession := FAgent.Start;
+  // Only a client that registers itself is tied to the redirect URI it did it with
+  if FindClient(LServer.Issuer, LClient) or (LServer.TakesMetadataURL and (FClientMetadataURL <> '')) or
+    not FindRegistration(LServer.Issuer, LClient) then
+    LClient.RedirectURI := '';
+  LSession := FAgent.Start(LClient.RedirectURI);
   LRedirectURI := LSession.RedirectURI;
   LClient := ObtainClient(LServer, AChallenge.ResourceURL, LRedirectURI, LScopes);
   CheckCancelled(ACancelled);
@@ -1587,6 +2032,7 @@ begin
     if Text(LAnswer, 'refresh_token') <> '' then
       AToken.RefreshToken := Text(LAnswer, 'refresh_token');
     AToken.IssuedAt := TThread.GetTickCount64;
+    AToken.IssuedTime := UnixNow;
     // A number, but some servers write it as a string
     AToken.Lifetime := 0;
     if Assigned(LAnswer.Values['expires_in']) then

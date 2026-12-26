@@ -11,6 +11,7 @@ program MCPClient;
     * typed results: TCallToolResult, TReadResourceResult, TGetPromptResult
     * MRTR handlers: OnElicitation, OnSampling, OnRoots
     * automatic paging in ListTools / ListResources / ListPrompts
+    * OAuth: TMCPOAuthAuthorizer signs the user in with the browser (--login)
 
   Run it against the Indy demo server:
 
@@ -20,6 +21,10 @@ program MCPClient;
   or against the stdio server:
 
     MCPClient.exe --stdio "...\MCPServerStdio.exe"
+
+  or against a server protected with OAuth, such as Demo/MCPServerOAuth:
+
+    MCPClient.exe --login https://auth.example.com --client-id my-app
 
   See README.md for the options and what the default tour does.
 
@@ -36,6 +41,7 @@ uses
   System.JSON,
   System.Generics.Collections,
   System.IOUtils,
+  System.Rtti,
   System.SyncObjs,
 
   JRPC.Client,
@@ -43,6 +49,8 @@ uses
   JRPC.Core,
 
   MCPConnect.Client,
+  MCPConnect.Client.Auth,
+  MCPConnect.Client.Auth.Loopback,
   MCPConnect.Client.Transport.HTTP,
   MCPConnect.Client.Transport.Stdio,
   MCPConnect.MCP.Types.Base,
@@ -57,6 +65,11 @@ type
   TDemoOptions = record
     URL: string;
     Token: string;
+    LoginIssuer: string;
+    ClientId: string;
+    ClientSecret: string;
+    RedirectHost: string;
+    RedirectPort: Integer;
     StdioCommand: string;
     CallTool: string;
     CallArguments: string;
@@ -83,8 +96,8 @@ var
   end;
 
 begin
+  Result := Default(TDemoOptions);
   Result.URL := 'http://localhost:8080/mcp';
-  Result.ListenSeconds := 0;
 
   I := 1;
   while I <= ParamCount do
@@ -98,6 +111,19 @@ begin
       Result.StdioCommand := NeedValue
     else if (LName = '--token') or (LName = '-t') then
       Result.Token := NeedValue
+    else if LName = '--login' then
+      Result.LoginIssuer := NeedValue
+    else if LName = '--client-id' then
+      Result.ClientId := NeedValue
+    else if LName = '--client-secret' then
+      Result.ClientSecret := NeedValue
+    else if LName = '--redirect-host' then
+      Result.RedirectHost := NeedValue
+    else if LName = '--redirect-port' then
+    begin
+      if not TryStrToInt(NeedValue, Result.RedirectPort) or (Result.RedirectPort < 0) or (Result.RedirectPort > 65535) then
+        raise Exception.Create('--redirect-port needs a port number');
+    end
     else if (LName = '--call') or (LName = '-c') then
       Result.CallTool := NeedValue
     else if LName = '--args' then
@@ -121,6 +147,13 @@ begin
 
     Inc(I);
   end;
+
+  if Result.ShowHelp then
+    Exit;
+  if (Result.LoginIssuer <> '') <> (Result.ClientId <> '') then
+    raise Exception.Create('--login and --client-id go together');
+  if (Result.LoginIssuer <> '') and ((Result.Token <> '') or (Result.StdioCommand <> '')) then
+    raise Exception.Create('--login cannot be combined with --token or --stdio');
 end;
 
 procedure PrintHelp;
@@ -133,6 +166,13 @@ begin
   Writeln('  --http URL          MCP endpoint (default http://localhost:8080/mcp)');
   Writeln('  --stdio COMMAND     launch COMMAND and speak MCP on its stdin/stdout');
   Writeln('  --token TOKEN       bearer token for HTTP');
+  Writeln;
+  Writeln('OAuth (the browser opens when the server asks for authorization):');
+  Writeln('  --login ISSUER      sign in at this authorization server');
+  Writeln('  --client-id ID      the client id registered there');
+  Writeln('  --client-secret S   its secret, if it has one');
+  Writeln('  --redirect-host H   127.0.0.1 (default) or localhost');
+  Writeln('  --redirect-port N   port of the redirect URI (default: any free one)');
   Writeln;
   Writeln('Actions (the default is a tour):');
   Writeln('  --list              list tools, resources, templates and prompts, then stop');
@@ -151,7 +191,33 @@ begin
   Writeln('  MCPClient --call delete_task --args ''{"id":1}''');
   Writeln('  MCPClient --read text://todo/summary');
   Writeln('  MCPClient --prompt weekly-review --prompt-args ''{"focus_area":"work"}''');
+  Writeln('  MCPClient --login https://auth.example.com --client-id my-app');
   Writeln('  MCPClient --stdio "C:\path\to\MCPServerStdio.exe"');
+end;
+
+/// <summary>
+///   The authorizer for --login, nil without it.
+/// </summary>
+function CreateAuthorizer(const AOptions: TDemoOptions): IMCPAuthorizer;
+var
+  LLogin: TMCPLoopbackLogin;
+  LAgent: IMCPLoginAgent;
+  LAuthorizer: TMCPOAuthAuthorizer;
+begin
+  if AOptions.LoginIssuer = '' then
+    Exit(nil);
+
+  // Shows the login page in the browser, and waits for the answer on http://127.0.0.1:<port>/callback
+  LLogin := TMCPLoopbackLogin.Create;
+  LAgent := LLogin;
+  LLogin.Port := AOptions.RedirectPort;
+  if AOptions.RedirectHost <> '' then
+    LLogin.Host := AOptions.RedirectHost;
+
+  // Nothing happens here: the login starts when the server answers 401
+  LAuthorizer := TMCPOAuthAuthorizer.Create(LAgent);
+  Result := LAuthorizer;
+  LAuthorizer.AddClient(AOptions.LoginIssuer, AOptions.ClientId, AOptions.ClientSecret);
 end;
 
 function ArgsFromJSON(const AJSON: string): TJSONObject;
@@ -434,6 +500,8 @@ end;
 var
   LOptions: TDemoOptions;
   LClient: TMCPClient;
+  LHTTP: TMCPHTTPTransport;
+  LAuthorizer: IMCPAuthorizer;
   LStreaming: IJRPCStreamingTransport;
   LMessageTransport: IJRPCMessageTransport;
   LStdio: TMCPStdioTransport;
@@ -472,15 +540,26 @@ begin
     else
     begin
       Writeln('Endpoint : ', LOptions.URL);
-      LStreaming := TMCPHTTPTransport.Create(LOptions.URL, LOptions.Token);
+      LAuthorizer := CreateAuthorizer(LOptions);
+      if Assigned(LAuthorizer) then
+        Writeln('Login    : ', LOptions.LoginIssuer, ' (the browser opens if the server asks for it)');
+
+      LHTTP := TMCPHTTPTransport.Create(LOptions.URL, LOptions.Token);
+      LStreaming := LHTTP;
+      LHTTP.Authorizer := LAuthorizer;
       LClient := TMCPClient.Create(LStreaming);
 
       // A subscription needs a transport of its own, and the stream must not
-      // time out while it is open.
+      // time out while it is open. The authorizer is the same one: it has the
+      // token already, so the user does not sign in again.
       LClient.TransportFactory :=
         function: IJRPCStreamingTransport
+        var
+          LListenHTTP: TMCPHTTPTransport;
         begin
-          Result := TMCPHTTPTransport.Create(LOptions.URL, LOptions.Token, 0);
+          LListenHTTP := TMCPHTTPTransport.Create(LOptions.URL, LOptions.Token, 0);
+          Result := LListenHTTP;
+          LListenHTTP.Authorizer := LAuthorizer;
         end;
     end;
 
@@ -629,6 +708,11 @@ begin
       LStreaming := nil;
     end;
   except
+    on E: EMCPAuthorizationError do
+    begin
+      Writeln(ErrOutput, 'Not authorized (', TRttiEnumerationType.GetName(E.Stage), '): ', E.Message);
+      ExitCode := 1;
+    end;
     on E: Exception do
     begin
       Writeln(ErrOutput, E.ClassName, ': ', E.Message);

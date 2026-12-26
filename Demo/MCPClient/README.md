@@ -10,6 +10,7 @@ A console MCP client built on the MCPConnect client units. It connects to a
 - `prompts/get` (`TPromptMessage<T>` messages)
 - MRTR: `OnElicitation`, `OnSampling` and `OnRoots` answer the server's requests
 - over HTTP, a `subscriptions/listen` stream (`IMCPSubscription`)
+- OAuth: `TMCPOAuthAuthorizer` signs the user in with the browser
 
 It replaces the earlier raw-RTL client that used to live in this folder: that
 one showed the wire format with no MCPConnect units, this one shows the new
@@ -52,6 +53,11 @@ arguments). Each section prints the typed result the client produced.
 --http URL          MCP endpoint (default http://localhost:8080/mcp)
 --stdio COMMAND     launch COMMAND and speak MCP on its stdin/stdout
 --token TOKEN       bearer token for HTTP
+--login ISSUER      sign in at this authorization server
+--client-id ID      the client id registered there
+--client-secret S   its secret, if it has one
+--redirect-host H   127.0.0.1 (default) or localhost
+--redirect-port N   port of the redirect URI (default: any free one)
 --list              only list tools/resources/prompts, then stop
 --read URI          read a resource (default: the first one listed)
 --call NAME         call a tool
@@ -72,6 +78,43 @@ MCPClient.exe --prompt weekly-review --prompt-args "{\"focus_area\":\"work\"}"
 MCPClient.exe --read "text://todo/summary"
 MCPClient.exe --listen 10
 ```
+
+## Signing in with OAuth
+
+`CreateAuthorizer` in `MCPClient.dpr` is all the code it takes. To see it you
+need a server protected with OAuth, such as `Demo/MCPServerOAuth`, and an
+authorization server where you can register an application:
+
+1. Register a public (native) client with the redirect URI
+   `http://127.0.0.1/callback`. If the authorization server compares the port,
+   register one, e.g. `http://127.0.0.1:8765/callback`, and pass
+   `--redirect-port 8765`. If it wants `localhost`, pass
+   `--redirect-host localhost`.
+2. Set up `MCPServerOAuth` with a `.env` file in its working directory:
+
+   ```
+   OIDC_MCP_SERVER=http://localhost:8080/mcp
+   OIDC_AUTH_SERVER=https://auth.example.com
+   OIDC_TOKEN_ISSUER=https://auth.example.com
+   ```
+
+   The client asks for the scopes this server advertises, which include
+   `<OIDC_MCP_SERVER>/access_as_user`: the authorization server has to know
+   them, or change the list in `MCPAuthServer.Config.pas`.
+3. Run the client. `--http` has to match `OIDC_MCP_SERVER`:
+
+   ```
+   MCPClient.exe --http http://localhost:8080/mcp --login https://auth.example.com --client-id my-app
+   ```
+
+The server answers the first request with 401, the browser opens the login
+page, and once you have signed in the tour goes on. The token is kept in memory
+only, so each run signs in again. When something is wrong the demo prints the
+stage that failed, e.g. `Not authorized (Discovery): ...`.
+
+Microsoft Entra ID does not declare its PKCE support, which the client insists
+on: turn on `EnableMetadataProxy` in the server (see `Docs/oauth.md`). `--login`
+is then the authorization server the MCP server names in its metadata.
 
 ## MRTR
 

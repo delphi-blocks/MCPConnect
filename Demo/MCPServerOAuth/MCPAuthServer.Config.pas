@@ -119,7 +119,9 @@ begin
       .Security
         .SetCORS(True)
         .SetAllowedMethods(['GET', 'POST'])
-        .SetAllowedOrigins(['*'])
+        // No allowlist: only this server's own pages and loopback ones get in, a
+        // foreign Origin is a 403. A page served from elsewhere has to be named:
+        //.SetAllowedOrigins(['https://app.example.com'])
       .BackToMCP
 
       .Tools

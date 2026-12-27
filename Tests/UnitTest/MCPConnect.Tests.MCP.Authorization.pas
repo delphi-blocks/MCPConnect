@@ -73,6 +73,12 @@ type
 
     [McpPrompt('greet', 'Greet', 'Greets the user')]
     function Greet: string;
+
+    /// <summary>
+    ///   A provider, so that the server supports completions at all.
+    /// </summary>
+    [McpComplete('greet', 'name')]
+    function CompleteName: TArray<string>;
   end;
 
   TDenyAllAuthorizer = class(TInterfacedObject, IMCPAuthorizer)
@@ -325,6 +331,11 @@ end;
 function TPublicService.Greet: string;
 begin
   Result := 'Hello';
+end;
+
+function TPublicService.CompleteName: TArray<string>;
+begin
+  Result := ['alice', 'bob'];
 end;
 
 { TDenyAllAuthorizer }
@@ -648,6 +659,9 @@ begin
       .RegisterClass(TScopedService)
       .RegisterClass(TPublicService)
     .BackToMCP
+    .Completions
+      .RegisterClass(TPublicService)
+    .BackToMCP
   .ApplyConfig;
 
   // The caller's identity comes from the token, as an API key validator gives it
@@ -922,7 +936,7 @@ procedure TMCPAuthorizationApiTest.TestComplete_Allowed_Answers;
 begin
   FScopes := 'orders:read';
 
-  // No provider is registered: an allowed target gets an empty completion
+  // No provider for these arguments: an allowed target gets an empty completion
   ResultOf('completion/complete',
     '{"ref":{"type":"ref/prompt","name":"summarize_orders"},"argument":{"name":"x","value":""}}').Free;
   ResultOf('completion/complete',

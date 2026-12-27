@@ -125,6 +125,19 @@ type
     procedure TestUnsupportedVersionIsBadRequest();
 
     [Test]
+    procedure TestUnknownMethodIsNotFoundEvenWhenAStreamWasOffered();
+    [Test]
+    procedure TestMalformedMetaIsBadRequestEvenWhenAStreamWasOffered();
+    [Test]
+    procedure TestUnsupportedVersionIsBadRequestEvenWhenAStreamWasOffered();
+    [Test]
+    procedure TestAnOrdinaryErrorIsStreamedWhenAStreamWasOffered();
+    [Test]
+    procedure TestARefusalAfterANotificationIsStreamed();
+    [Test]
+    procedure TestASlowToolOpensTheStreamBeforeItAnswers();
+
+    [Test]
     procedure TestAnOrdinaryErrorKeepsTheOrdinaryStatus();
     [Test]
     procedure TestABatchIsRefusedWholeNotElementByElement();
@@ -139,15 +152,31 @@ implementation
 
 uses
   JRPC.Core,
+  JRPC.Classes,
 
   MCPConnect.MCP.Attributes,
   MCPConnect.MCP.Types.Errors;
 
 type
   TStatusTool = class(TObject)
+  private
+    [Context] FQueue: TMCPMessageQueue;
   public
     [McpTool('ping', 'Answers something')]
     function Ping: string;
+
+    /// <summary>
+    ///   Sends a notification, which opens the stream, then refuses.
+    /// </summary>
+    [McpTool('notify_then_refuse', 'Notifies, then refuses')]
+    function NotifyThenRefuse: string;
+
+    /// <summary>
+    ///   Refuses, but only after the transport has stopped waiting to open the
+    ///   stream.
+    /// </summary>
+    [McpTool('refuse_late', 'Refuses after a while')]
+    function RefuseLate: string;
   end;
 
 function TStatusTool.Ping: string;
@@ -155,12 +184,28 @@ begin
   Result := 'pong';
 end;
 
+function TStatusTool.NotifyThenRefuse: string;
+var
+  LNotification: TJRPCNotification;
+begin
+  LNotification := TJRPCNotification.Create;
+  LNotification.Method := 'notifications/test';
+  FQueue.Enqueue(LNotification);
+
+  raise EJRPCMethodNotFoundError.Create('refused');
+end;
+
+function TStatusTool.RefuseLate: string;
+begin
+  Sleep(1500);
+  raise EJRPCMethodNotFoundError.Create('refused');
+end;
+
 { TSilentStatusWriter }
 
 procedure TSilentStatusWriter.Write(const AValue: string);
 begin
-  // Nothing streams in these tests: a stream sends its headers before the
-  // handler runs, so a status decided later could never reach it anyway.
+  // Nothing streams through this one
 end;
 
 function TSilentStatusWriter.Connected: Boolean;
@@ -400,9 +445,7 @@ var
   LAnswer: TStatusAnswer;
 begin
   // A refusal decided before dispatch is answered as a document even to a client
-  // that offered a stream: its status was settled before any header went out, so
-  // unlike an error raised *during* dispatch it can actually be sent. Streaming
-  // it would mean 200 with the refusal in a frame.
+  // that offered a stream. Streaming it would mean 200 with the refusal in a frame.
   LAnswer := Send('[' + Body('tools/list') + ']', 'POST', True);
 
   Assert.IsFalse(LAnswer.StreamOpened, 'nothing is streamed for a payload that was refused');
@@ -487,6 +530,82 @@ begin
 
   Assert.AreEqual(HTTP_CODE_BADREQUEST, LAnswer.Code, LAnswer.Content);
   Assert.AreEqual(MCP_UNSUPPORTED_PROTOCOL_VERSION, LAnswer.ErrorCode);
+end;
+
+procedure TTransportStatusTest.TestUnknownMethodIsNotFoundEvenWhenAStreamWasOffered;
+var
+  LAnswer: TStatusAnswer;
+begin
+  // Raised during dispatch, so the headers must have waited for it
+  LAnswer := Send(Body('nosuch/method'), 'POST', True);
+
+  Assert.IsFalse(LAnswer.StreamOpened, 'a refused request opens no stream');
+  Assert.AreEqual(HTTP_CODE_NOTFOUND, LAnswer.Code, LAnswer.Content);
+  Assert.AreEqual(JRPC_METHOD_NOT_FOUND, LAnswer.ErrorCode, LAnswer.Content);
+end;
+
+procedure TTransportStatusTest.TestMalformedMetaIsBadRequestEvenWhenAStreamWasOffered;
+var
+  LAnswer: TStatusAnswer;
+begin
+  LAnswer := Send('{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}', 'POST', True);
+
+  Assert.IsFalse(LAnswer.StreamOpened, 'a refused request opens no stream');
+  Assert.AreEqual(HTTP_CODE_BADREQUEST, LAnswer.Code, LAnswer.Content);
+  Assert.AreEqual(JRPC_INVALID_PARAMS, LAnswer.ErrorCode, LAnswer.Content);
+end;
+
+procedure TTransportStatusTest.TestUnsupportedVersionIsBadRequestEvenWhenAStreamWasOffered;
+var
+  LAnswer: TStatusAnswer;
+begin
+  LAnswer := Send('{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{' +
+    '"io.modelcontextprotocol/protocolVersion":"1999-01-01",' +
+    '"io.modelcontextprotocol/clientCapabilities":{}}}}', 'POST', True);
+
+  Assert.IsFalse(LAnswer.StreamOpened, 'a refused request opens no stream');
+  Assert.AreEqual(HTTP_CODE_BADREQUEST, LAnswer.Code, LAnswer.Content);
+  Assert.AreEqual(MCP_UNSUPPORTED_PROTOCOL_VERSION, LAnswer.ErrorCode, LAnswer.Content);
+end;
+
+procedure TTransportStatusTest.TestAnOrdinaryErrorIsStreamedWhenAStreamWasOffered;
+var
+  LAnswer: TStatusAnswer;
+begin
+  // An error whose status is 200 anyway has no reason to leave the stream
+  LAnswer := Send(Body('tools/call', '"name":"nosuch","arguments":{},'), 'POST', True);
+
+  Assert.IsTrue(LAnswer.StreamOpened);
+  Assert.AreEqual(HTTP_CODE_OK, LAnswer.Code);
+  Assert.Contains(LAnswer.Frames, '"error"');
+end;
+
+procedure TTransportStatusTest.TestARefusalAfterANotificationIsStreamed;
+var
+  LAnswer: TStatusAnswer;
+begin
+  // The notification opened the stream, so the 200 is on the wire and the error
+  // can only follow as a frame
+  LAnswer := Send(Body('tools/call', '"name":"notify_then_refuse","arguments":{},'), 'POST', True);
+
+  Assert.IsTrue(LAnswer.StreamOpened);
+  Assert.AreEqual(HTTP_CODE_OK, LAnswer.Code);
+  Assert.Contains(LAnswer.Frames, 'notifications/test');
+  Assert.Contains(LAnswer.Frames, '"error"');
+  Assert.AreEqual('', LAnswer.Content);
+end;
+
+procedure TTransportStatusTest.TestASlowToolOpensTheStreamBeforeItAnswers;
+var
+  LAnswer: TStatusAnswer;
+begin
+  // The headers do not wait for ever: a client must see its stream open while a
+  // tool works. A late refusal is what shows it, by being too late for a status.
+  LAnswer := Send(Body('tools/call', '"name":"refuse_late","arguments":{},'), 'POST', True);
+
+  Assert.IsTrue(LAnswer.StreamOpened, 'the stream was still closed after the wait');
+  Assert.AreEqual(HTTP_CODE_OK, LAnswer.Code);
+  Assert.Contains(LAnswer.Frames, '"error"');
 end;
 
 procedure TTransportStatusTest.TestAnOrdinaryErrorKeepsTheOrdinaryStatus;

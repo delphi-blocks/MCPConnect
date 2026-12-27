@@ -150,6 +150,10 @@ type
     [Test]
     procedure TestComplete_KnownRefWithoutProvider_ReturnsEmpty;
     [Test]
+    procedure TestComplete_NoProviderAtAll_RaisesMethodNotFound;
+    [Test]
+    procedure TestComplete_DeclaredWithoutProvider_ReturnsEmpty;
+    [Test]
     procedure TestComplete_NoMatch_ReturnsEmptyValues;
     [Test]
     procedure TestComplete_CapsAtHundredValues;
@@ -648,6 +652,27 @@ begin
   LValues := Complete(MCP_REF_PROMPT, 'demo_code_review', 'unprovided', 'x');
 
   Assert.AreEqual(0, Length(LValues));
+end;
+
+procedure TMCPCompletionApiTest.TestComplete_NoProviderAtAll_RaisesMethodNotFound;
+begin
+  // The capability is not advertised then, and a server that answers must declare it
+  FConfig.Completions.ClearAll;
+
+  Assert.WillRaise(
+    procedure
+    begin
+      Complete(MCP_REF_PROMPT, 'demo_code_review', 'language', 'x');
+    end, EJRPCMethodNotFoundError);
+end;
+
+procedure TMCPCompletionApiTest.TestComplete_DeclaredWithoutProvider_ReturnsEmpty;
+begin
+  // SetCapabilities is taken at its word: declared, so answered
+  FConfig.Completions.ClearAll;
+  FConfig.Server.SetCapabilities([TMCPCapability.Prompts, TMCPCapability.Completions]);
+
+  Assert.AreEqual(0, Length(Complete(MCP_REF_PROMPT, 'demo_code_review', 'language', 'x')));
 end;
 
 procedure TMCPCompletionApiTest.TestComplete_NoMatch_ReturnsEmptyValues;

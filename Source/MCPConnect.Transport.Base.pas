@@ -363,15 +363,22 @@ type
     ///   it is recorded where the exception is seen (HandleMessage) and read
     ///   where the status is decided (HandlePOST).
     ///
-    ///   Written on the worker thread and read after the response queue closes,
-    ///   which is the happens-before that makes a plain field enough.
+    ///   Written on the worker thread before the error is enqueued, and read
+    ///   once that error has been dequeued or the queue has closed, which is
+    ///   the happens-before that makes a plain field enough.
     ///
-    ///   It cannot help a request answered with a stream: an SSE reply sends
-    ///   its headers before the handler runs, so by the time the error exists
-    ///   the status is already on the wire. That is inherent to streaming, not
-    ///   to this.
+    ///   A request that asked for a stream gets it too, as long as the stream
+    ///   has not been opened: its headers wait for the first message (see
+    ///   HandlePOST). Once they are out the status is on the wire, and an error
+    ///   raised after that travels as a frame of a 200.
     /// </remarks>
     FProtocolStatus: Integer;
+
+    /// <summary>
+    ///   Whether the headers of the SSE stream have been sent, after which the
+    ///   reply can no longer become a document.
+    /// </summary>
+    FStreamOpened: Boolean;
 
     /// <summary>
     ///   The cancellation state of the request being handled, made by
@@ -436,7 +443,7 @@ type
     /// <summary>
     ///   Turns the response into an SSE stream and sends its headers: the
     ///   status, the media type, and the two that keep an intermediary from
-    ///   holding the stream back.
+    ///   holding the stream back. Does nothing when the stream is already open.
     /// </summary>
     procedure SendSSEResponseHeaders;
 
@@ -743,6 +750,12 @@ end;
 
 procedure TMCPTransportHandler.SendSSEResponseHeaders;
 begin
+  if FStreamOpened then
+    Exit;
+
+  // Set first: headers that fail half way are still not a reply to start over
+  FStreamOpened := True;
+
   FResponse.Code := HTTP_CODE_OK;
   FResponse.ContentType := TMediaType.TEXT_EVENT_STREAM;
 
@@ -1406,8 +1419,9 @@ var
   LResponseList: TJRPCMessages;
 
   /// <summary>
-  ///   Whether this reply is going out as a stream. Decided once, after the
-  ///   parse, and read everywhere the reply is written.
+  ///   Whether this reply is going out as a stream. Decided after the parse,
+  ///   and taken back only while the stream is not open yet: by an error that
+  ///   has a status of its own, or by a reply with nothing to write.
   /// </summary>
   LStreamed: Boolean;
 
@@ -1468,12 +1482,21 @@ var
           Logger.LogDebug('[SSE] Notification dropped, a listen stream does not carry it [method=%s]',
             [TJRPCNotification(AMessage).Method]);
         end
+        else if LStreamed and not FStreamOpened and (FProtocolStatus <> 0) and (AMessage is TJRPCError) then
+        begin
+          // The request was refused with a status of its own, and no header has
+          // gone out yet: the reply can still be a document that carries it
+          LStreamed := False;
+          ADispose := False;
+          LResponseList.AddMessage(AMessage);
+        end
         else if LStreamed then
         begin
           // A write that fails is a client that went away, which over HTTP is
           // what cancelling a request is. The request is told, and the queue is
           // still drained - into the gate above - until the worker is done.
           try
+            SendSSEResponseHeaders;
             WriteSSEResponse(AMessage.ToJson);
           except
             on E: Exception do
@@ -1673,18 +1696,17 @@ begin
   // 200 with an empty event stream.
   //
   // A payload already refused above is answered as a document too, whatever the
-  // Accept: its status was settled before any header went out, and it is the one
-  // refusal early enough for the reply to carry it. Streaming it would send 200
-  // with the refusal in a frame - which is what a status decided *during*
-  // dispatch has to settle for, and this one does not.
+  // Accept: streaming it would send 200 with the refusal in a frame.
   LStreamed := (FProtocolStatus = 0) and ExpectsResponse(LRequestList) and
     FRequest.AcceptsEventStream and FResponseWriter.SupportsStreaming;
 
-  // Sent before the worker starts, not after: nothing may be written on a stream
-  // before the headers that open it, and once the worker runs it can produce at
-  // any moment. The status is fixed by now either way - a status decided during
-  // dispatch cannot reach a streamed reply.
-  if LStreamed then
+  // The headers of the stream are not sent yet. They say 200, and a request
+  // refused during dispatch - an unknown method, a malformed "_meta" - is owed a
+  // 404 or a 400, so they wait for the first message to tell which it is. Only
+  // this thread writes, so they always precede what the worker produces.
+  //
+  // Stdio has no status to get right, and its stream is opened at once.
+  if LStreamed and (FRequest.Protocol = TTransportProtocol.Stdio) then
     SendSSEResponseHeaders;
 
   LFragment := TStopwatch.StartNew;
@@ -1699,14 +1721,33 @@ begin
     begin
       ProcessQueue(LResponseQueue);
 
+      // Nothing to say after a whole read: the request is past the checks that
+      // refuse one and is doing its work. The stream opens now, so that the
+      // client sees its headers and its disconnection can be noticed below. An
+      // error with a status of its own raised later than this goes out as a frame.
+      if LStreamed and not FStreamOpened and not Cancelled and not LResponseQueue.Closed and
+        (LFragment.ElapsedMilliseconds >= QueueReadTimeout) then
+      begin
+        try
+          SendSSEResponseHeaders;
+        except
+          on E: Exception do
+          begin
+            Logger.LogDebug('[SSE] Opening the stream failed, cancelling the request: %s', [E.Message]);
+            FCancellation.Cancel(STransportStreamWriteFailed);
+          end;
+        end;
+      end;
+
       // Between reads, which is at most every QueueReadTimeout while the worker
       // runs: a client that has closed the stream has cancelled the request,
       // and over HTTP that is the way a request is cancelled. Only asked of a
       // stream: Connected describes one, and a writer may have to open a stream
       // to answer it (WebBroker does) - which a reply going out as a document
-      // must not get. A document reply has no disconnect to notice, then; its
-      // request runs to the end and the answer goes nowhere.
-      if LStreamed and not Cancelled and not FResponseWriter.Connected then
+      // must not get, nor one whose stream is still to be opened. A document reply
+      // has no disconnect to notice, then; its request runs to the end and the
+      // answer goes nowhere.
+      if LStreamed and FStreamOpened and not Cancelled and not FResponseWriter.Connected then
       begin
         Logger.LogDebug('The client went away, cancelling the request');
         FCancellation.Cancel(STransportClientClosedStream);
@@ -1733,7 +1774,11 @@ begin
           end;
 
         if Assigned(LHeld) then
+        begin
+          // Opened by the acknowledgement already, unless that was dropped
+          SendSSEResponseHeaders;
           PumpSubscription(LSubscription, LHeld);
+        end;
       finally
         // Cleared before the subscription is freed: the hook runs under the
         // cancellation's lock, so once this returns it cannot run again
@@ -1743,6 +1788,10 @@ begin
         FreeAndNil(LListen.Subscription);
       end;
     end;
+
+    // A stream nothing was written on was never opened, and is not one
+    if not FStreamOpened then
+      LStreamed := False;
 
     // Not a stream: the reply is a document, or it is nothing at all
     if not LStreamed then

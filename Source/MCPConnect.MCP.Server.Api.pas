@@ -318,7 +318,18 @@ type
 
   [JRPC('completion')]
   TMCPCompletionApi = class(TMCPApi)
+  private
+    /// <summary>
+    ///   Whether this server supports completions: it has a provider, or
+    ///   Server.SetCapabilities says it does.
+    /// </summary>
+    function Supported: Boolean;
   public
+    /// <summary>
+    ///   Suggests values for a prompt argument or a template placeholder. A
+    ///   method not found on a server that does not support completions, since
+    ///   one that answers must declare the capability.
+    /// </summary>
     [JRPC('complete')]
     function Complete([JRPCParams] AParams: TCompleteRequestParams): TCompleteResult;
   end;
@@ -925,6 +936,12 @@ end;
 
 { TMCPCompletionApi }
 
+function TMCPCompletionApi.Supported: Boolean;
+begin
+  Result := MCPConfig.Completions.HasProviders or
+    (Assigned(MCPConfig.Server.Capabilities) and Assigned(MCPConfig.Server.Capabilities.Completions));
+end;
+
 function TMCPCompletionApi.Complete(AParams: TCompleteRequestParams): TCompleteResult;
 var
   LInvoker: TMCPCompletionInvoker;
@@ -936,6 +953,9 @@ var
   LTpl: TMCPResourceTemplate;
   LRes: TMCPResource;
 begin
+  if not Supported then
+    raise EJRPCMethodNotFoundError.CreateFmt(SJRPCMethodNotFound, ['completion/complete']);
+
   RPCContext.AddContent(AParams);
 
   LStopwatch := TStopwatch.StartNew;

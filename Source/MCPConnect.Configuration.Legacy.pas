@@ -36,6 +36,13 @@ unit MCPConnect.Configuration.Legacy;
   refuses a request whose headers *contradict* its body, and a protocol version
   a request does state and this server does not speak.
 
+  Lenient holds for the whole server, though, so TMCPLegacyVersionMiddleware
+  puts back what a request that states its version in the header can still be
+  held to: a revision neither side knows is refused, and one that says
+  2026-07-28 has to carry the "_meta" of 2026-07-28.
+
+  All of it is in this unit, so that the compatibility goes when the unit does.
+
   What it does not do, which is why enabling it logs a warning: every result is
   still shaped as 2026-07-28. Paginated lists, the "_meta" each result carries,
   the input requests of MRTR and the caching hints have no equivalent in the
@@ -60,6 +67,7 @@ uses
   JRPC.Core,
   JRPC.Classes,
 
+  MCPConnect.JRPC.Middleware,
   MCPConnect.Configuration.Core,
   MCPConnect.Configuration.MCP,
   MCPConnect.MCP.Types.Base;
@@ -155,7 +163,13 @@ type
   end;
 
   /// <summary>
-  ///   The two methods 2026-07-28 removed, served again for a legacy client.
+  ///   The result of a "ping": an empty object.
+  /// </summary>
+  TLegacyPingResult = class
+  end;
+
+  /// <summary>
+  ///   The methods 2026-07-28 removed, served again for a legacy client.
   /// </summary>
   /// <remarks>
   ///   A flat class - [JRPC('')] and fully qualified method names - and not a
@@ -194,6 +208,38 @@ type
     /// </summary>
     [JRPC('notifications/initialized'), JRPCNotification]
     procedure Initialized;
+
+    /// <summary>
+    ///   The older revisions want a prompt, empty answer from either side.
+    /// </summary>
+    [JRPC('ping')]
+    function Ping: TLegacyPingResult;
+  end;
+
+  /// <summary>
+  ///   Holds a request to the version its MCP-Protocol-Version header states,
+  ///   which the Lenient validation of the plugin no longer does.
+  /// </summary>
+  /// <remarks>
+  ///   A version that is neither the server's nor one of the handshake is
+  ///   refused with 400, as every revision with the header requires. One that
+  ///   says 2026-07-28 is refused without the "_meta" that revision requires,
+  ///   as Strict would. A request without the header is let through: it is what
+  ///   a client does before the handshake.
+  /// </remarks>
+  TMCPLegacyVersionMiddleware = class(TMiddleware, ITransportMiddleware)
+  private
+    /// <summary>
+    ///   Raises the refusal of a request that says AVersion, if it has one.
+    /// </summary>
+    class procedure Check(const AVersion: string; ABody: TJSONObject); static;
+  public
+    /// <summary>
+    ///   Inside authentication, and before the check of the other headers.
+    /// </summary>
+    class function DefaultPriority: Integer; override;
+
+    procedure Handle(AContext: TMiddlewareContext; const AChain: TMiddlewareChain);
   end;
 
   /// <summary>
@@ -243,8 +289,8 @@ type
     FApplied: Boolean;
 
     /// <summary>
-    ///   Relaxes the two validations and registers the legacy API on the MCP
-    ///   configuration of this server.
+    ///   Relaxes the two validations and registers the legacy API and its
+    ///   middleware on this server.
     /// </summary>
     procedure ApplyToMCPConfig;
   public
@@ -267,7 +313,13 @@ implementation
 uses
   System.StrUtils,
 
-  Logify;
+  Logify,
+  Neon.Core.Persistence.JSON,
+
+  MCPConnect.MCP.Middleware.Headers,
+  MCPConnect.MCP.Middleware.RequestMeta,
+  MCPConnect.MCP.Types.Errors,
+  MCPConnect.Transport.Base;
 
 { TLegacyInitializeParams }
 
@@ -363,6 +415,90 @@ begin
   // Nothing to do: see the declaration
 end;
 
+function TMCPLegacyApi.Ping: TLegacyPingResult;
+begin
+  Result := TLegacyPingResult.Create;
+end;
+
+{ TMCPLegacyVersionMiddleware }
+
+class function TMCPLegacyVersionMiddleware.DefaultPriority: Integer;
+begin
+  Result := MW_PRIORITY_AUTHENTICATION + 150;
+end;
+
+class procedure TMCPLegacyVersionMiddleware.Check(const AVersion: string; ABody: TJSONObject);
+var
+  LMethod: string;
+  LParams, LMeta: TJSONValue;
+begin
+  if not MatchStr(AVersion, MCP_PROTOCOL_SUPPORTED_VERSIONS) then
+  begin
+    if not MatchStr(AVersion, MCP_LEGACY_SUPPORTED_VERSIONS) then
+      raise EMCPUnsupportedProtocolVersionError.CreateForVersion(AVersion);
+    Exit;
+  end;
+
+  // The "_meta" is of the requests of MCP: not of a notification, nor of an
+  // API the server registered alongside
+  if not Assigned(ABody.GetValue('id')) or not Assigned(ABody.GetValue('method')) then
+    Exit;
+  LMethod := ABody.GetValue('method').Value;
+  if not LMethod.Contains('/') or not MatchText(LMethod.Split(['/'])[0], MCP_METHOD_NAMESPACES) then
+    Exit;
+
+  LMeta := nil;
+  LParams := ABody.GetValue('params');
+  if LParams is TJSONObject then
+    LMeta := TJSONObject(LParams).GetValue('_meta');
+
+  if not (LMeta is TJSONObject) then
+    raise EMCPInvalidRequestMetaError.CreateForField('_meta');
+  if not Assigned(TJSONObject(LMeta).GetValue(MCP_META_PROTOCOL_VERSION)) then
+    raise EMCPInvalidRequestMetaError.CreateForField(MCP_META_PROTOCOL_VERSION);
+  if not Assigned(TJSONObject(LMeta).GetValue(MCP_META_CLIENT_CAPABILITIES)) then
+    raise EMCPInvalidRequestMetaError.CreateForField(MCP_META_CLIENT_CAPABILITIES);
+end;
+
+procedure TMCPLegacyVersionMiddleware.Handle(AContext: TMiddlewareContext; const AChain: TMiddlewareChain);
+var
+  LRequest: TMCPTransportRequest;
+  LResponse: TMCPTransportResponse;
+  LVersion: string;
+  LError: TJRPCError;
+begin
+  if AContext.TryFind<TMCPTransportRequest>(LRequest) and AContext.TryFind<TMCPTransportResponse>(LResponse) and
+    (LRequest.Protocol <> TTransportProtocol.Stdio) and SameText(LRequest.Command, 'POST') then
+  begin
+    LVersion := LRequest.GetHeader(MCP_HEADER_PROTOCOL_VERSION).Trim;
+
+    // Left on the request, as the check of the headers does: it is parsed once
+    if not LVersion.IsEmpty and not Assigned(LRequest.ContentJSON) and not LRequest.Content.IsEmpty then
+      LRequest.ContentJSON := TJSONObject.ParseJSONValue(LRequest.Content);
+
+    if not LVersion.IsEmpty and (LRequest.ContentJSON is TJSONObject) then
+    try
+      Check(LVersion, TJSONObject(LRequest.ContentJSON));
+    except
+      on E: EMCPProtocolError do
+      begin
+        Logger.LogWarning('Request refused: %s', [E.Message]);
+        LResponse.Code := HTTP_CODE_BADREQUEST;
+        LResponse.ContentType := 'application/json';
+        LError := TJRPCError.CreateFromException(E, TJSONObject(LRequest.ContentJSON));
+        try
+          LResponse.Content := TNeon.ObjectToJSONString(LError, JRPCNeonConfig);
+        finally
+          LError.Free;
+        end;
+        Exit;
+      end;
+    end;
+  end;
+
+  AChain.Next(AContext);
+end;
+
 { TMCPLegacyConfig }
 
 constructor TMCPLegacyConfig.Create(AApp: IJRPCApplication);
@@ -376,6 +512,7 @@ end;
 procedure TMCPLegacyConfig.ApplyToMCPConfig;
 var
   LConfig: IMCPConfig;
+  LMiddleware: TMiddlewareList;
 begin
   // FApplication, and not BackToApp: BackToApp is ApplyConfig, and this runs
   // from inside it. Configure<IMCPConfig> creates the MCP configuration if this
@@ -392,6 +529,10 @@ begin
   // On this server's own registry, which TMCPConfig.GetConstructorProxy reads
   // before the global one
   LConfig.MessageHandling.RegisterApi(TMCPLegacyApi);
+
+  LMiddleware := FApplication.GetMiddlewareList as TMiddlewareList;
+  if Assigned(LMiddleware) and not LMiddleware.Contains(TMCPLegacyVersionMiddleware) then
+    LMiddleware.Add(TMCPLegacyVersionMiddleware);
 end;
 
 function TMCPLegacyConfig.ApplyConfig: IJRPCApplication;

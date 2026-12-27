@@ -45,6 +45,7 @@ type
   TLegacyConfigTest = class(TObject)
   private
     FServer: TMCPServer;
+    FCode: Integer;
 
     /// <summary>
     ///   A server with one tool, and the legacy plugin enabled or not. The
@@ -57,9 +58,10 @@ type
 
     /// <summary>
     ///   The body a POST of ABody is answered with, exactly as the transport
-    ///   wrote it.
+    ///   wrote it. AVersion is the MCP-Protocol-Version header, FCode gets the
+    ///   status.
     /// </summary>
-    function Post(const ABody: string): string;
+    function Post(const ABody: string; const AVersion: string = ''): string;
 
     /// <summary>The "result" of a response. The caller owns it.</summary>
     function ResultOf(const AResponse: string): TJSONObject;
@@ -93,6 +95,22 @@ type
     procedure TestARequestWithNoHeadersIsAnswered();
     [Test]
     procedure TestTheNotificationsNamespaceStillResolves();
+
+    [Test]
+    procedure TestPingIsAnswered();
+    [Test]
+    [TestCase('No header', ',200')]
+    [TestCase('2025-06-18', '2025-06-18,200')]
+    [TestCase('2025-11-25', '2025-11-25,200')]
+    [TestCase('Unknown', '1999-01-01,400')]
+    procedure TestTheVersionOfTheHeader(const AVersion: string; ACode: Integer);
+    [Test]
+    [TestCase('No _meta', '{};400', ';')]
+    [TestCase('No version', '{"_meta":{"io.modelcontextprotocol/clientCapabilities":{}}};400', ';')]
+    [TestCase('No capabilities', '{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}};400', ';')]
+    [TestCase('Whole', '{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",' +
+      '"io.modelcontextprotocol/clientCapabilities":{}}};200', ';')]
+    procedure TestAModernRequestNeedsItsMeta(const AParams: string; ACode: Integer);
   end;
 
 implementation
@@ -175,7 +193,7 @@ begin
   .ApplyConfig;
 end;
 
-function TLegacyConfigTest.Post(const ABody: string): string;
+function TLegacyConfigTest.Post(const ABody: string; const AVersion: string): string;
 var
   LHandler: TMCPTransportHandler;
   LContent: string;
@@ -192,10 +210,13 @@ begin
         ARequest.Protocol := TTransportProtocol.StreamableHTTP;
         ARequest.Accept := 'application/json';
         ARequest.Content := ABody;
+        if AVersion <> '' then
+          ARequest.SetHeader('MCP-Protocol-Version', AVersion);
       end,
       procedure (AResponse: TMCPTransportResponse)
       begin
         LContent := AResponse.Content;
+        FCode := AResponse.Code;
       end);
   finally
     LHandler.Free;
@@ -418,6 +439,46 @@ begin
     '"params":{"notifications":{}}}');
 
   Assert.DoesNotContain(LResponse, '-32601', True, LResponse);
+end;
+
+procedure TLegacyConfigTest.TestPingIsAnswered;
+var
+  LResult: TJSONObject;
+begin
+  Configure(True);
+
+  LResult := ResultOf(Post('{"jsonrpc":"2.0","id":3,"method":"ping"}', '2025-11-25'));
+  try
+    Assert.AreEqual('{}', LResult.ToJSON);
+  finally
+    LResult.Free;
+  end;
+end;
+
+procedure TLegacyConfigTest.TestTheVersionOfTheHeader(const AVersion: string; ACode: Integer);
+var
+  LResponse: string;
+begin
+  Configure(True);
+
+  LResponse := Post('{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{}}', AVersion);
+
+  Assert.AreEqual(ACode, FCode, LResponse);
+  if ACode = 400 then
+    Assert.Contains(LResponse, '-32022', True, LResponse);
+end;
+
+procedure TLegacyConfigTest.TestAModernRequestNeedsItsMeta(const AParams: string; ACode: Integer);
+var
+  LResponse: string;
+begin
+  Configure(True);
+
+  LResponse := Post('{"jsonrpc":"2.0","id":5,"method":"tools/list","params":' + AParams + '}', '2026-07-28');
+
+  Assert.AreEqual(ACode, FCode, LResponse);
+  if ACode = 400 then
+    Assert.Contains(LResponse, '-32602', True, LResponse);
 end;
 
 end.

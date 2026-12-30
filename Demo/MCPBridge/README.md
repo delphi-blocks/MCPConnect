@@ -1,91 +1,90 @@
-# SmartCoreAI + MCPConnect: local MCP tools for an AI agent
+# MCPBridge: the tools of MCP servers for an AI agent
 
-A SmartCoreAI `TAIChatAgent` that calls the tools of **local** MCP servers. Every tool of the server becomes a
-SmartCoreAI function tool; when the model calls one, `TMCPClient` runs it on this machine. The AI provider only sees the
-tool definitions and the results.
+Two demos of `TMCPToolBridge`, the class of the library that gives the tools of a MCP server to an agent of SmartCore AI.
+When the model asks for a tool, the demo calls the server from this machine, so the server can be a local program: the AI
+provider only sees the definitions of the tools and their results.
 
-The bridge between the two is a unit of the library, `Source/MCPConnect.SmartCoreAI.Bridge.pas` (package
-`Packages/13AndLater/MCPConnectSmartCoreAI.dpk`). The demos compile it from `Source`, so they need no package.
+| Project | What it is |
+|---|---|
+| `MCPBridge.dproj` | A console program, for one server: `MCPBridge.dpr` |
+| `MCPBrigdeVCL.dproj` | A chat window, for several servers together: `MCPBridge.Form.Main.pas` |
 
-Requires **RAD Studio 13 with SmartCoreAI**, so it is not part of `Demo/DemoGroup.groupproj` (whose projects also build
-on Delphi 11).
+This page is about the demos. How the bridge works, and how to use it in your own application, is in
+[Docs/smartcoreai.md](../../Docs/smartcoreai.md).
 
-## Files
+## Building
 
-- `MCPBridge.dpr`: the console demo
-- `MCPBrigdeVCL.dpr`: the same as a VCL chat window (`Demo.Form.Main.pas`), built on the SmartCoreAI design-time
-  components
+Open `ProjectGroup.groupproj`. The demos need **Delphi 13 with SmartCore AI 1.1**, so they are not in
+`Demo/DemoGroup.groupproj`, whose projects also build on Delphi 11.
 
-## Running
+The library and the bridge are compiled from `Source` and `Libs`, with no package of MCPConnect to install. The form of
+the VCL demo has components of SmartCore AI on it, so their design-time package has to be installed to open it.
 
-The provider's API key goes in its usual environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`
-(none for Ollama).
+The programs go in `Demo`. Build `Demo/MCPServer/Stdio` too: its `MCPServerStdio.exe`, in the same folder, is the server
+that both demos start with.
+
+The key of the provider goes in its usual environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or
+`GEMINI_API_KEY`. Ollama needs none.
+
+## The Console Demo
 
 ```
-MCPBridge.exe                                  the stdio demo server, Demo\MCPServerStdio.exe
-MCPBridge.exe --stdio "C:\Tools\server.exe"    any stdio server, by command line
+MCPBridge.exe                                  the demo server, MCPServerStdio.exe
+MCPBridge.exe --stdio "C:\Tools\server.exe"    any stdio server, by its command line
 MCPBridge.exe --npx @modelcontextprotocol/server-everything
 MCPBridge.exe --url http://localhost:8080/mcp [--token secret]
 
   --driver Claude|OpenAI|Gemini|Ollama   default Claude
-  --model <id>                           default: the driver's (gpt-5.4-mini for OpenAI)
-  --prompt "<text>"                      one question and exit; otherwise an interactive loop
+  --model <id>                           default: the one of the driver (gpt-5.4-mini for OpenAI)
+  --prompt "<text>"                      one question and exit; otherwise it asks until /quit
 ```
 
-Each tool call is traced as `[tool] <name> <arguments>`.
+The names of the tools start with `mcp_`. Each call is written as `[tool] <name> <arguments>`.
 
-### The VCL demo
+## The VCL Demo
 
-1. Pick the MCP server and press **Connect**. The combo box takes a stdio command line (the first entry is
-   `Demo\MCPServerStdio.exe`), `npx <package> ...`, or an `http(s)://` URL with an optional bearer token. **Prefix** goes
-   before the names of the server's tools; left empty, it is derived from the server (the URL's host, the npx package,
-   the executable's name). Connect more servers the same way: each gets its own bridge and must have its own prefix.
-   The servers and the bridged tools appear on the left; clicking a tool shows its MCP name and description as a hint.
-   **Disconnect** removes the selected server and only its tools.
-2. Pick the provider. The model box shows the driver's default model, except for OpenAI, whose default (`gpt-5-nano`) has been retired: the demos use `gpt-5.4-mini` there. Type another one if the provider retires it.
-   Leave the API key empty to use the environment variable.
-3. Type a question and press **Send**. The answer streams in, with each tool call shown above it. **Cancel** stops the
-   run, the running MCP tool included. Closing the window during a run cancels the run first.
+1. **Connect a server.** In **MCP server** write a command line, `npx <package>`, or an `http(s)://` URL, with a **Token**
+   if the server wants one. The list already has the demo server, when it has been built. **Prefix** goes before the names
+   of its tools; when it is empty it comes from the server: the host of the URL, the npx package or the name of the program.
+2. **Connect more**, if you want: the model gets the tools of all of them. Each server has a prefix of its own.
+   **Disconnect** removes the selected server and its tools.
+3. **Pick the provider and the model.** An empty **API key** means the environment variable.
+4. **Ask something** and press **Send**. The answer comes in as it is written, with the calls above it. **Cancel** stops the
+   run, and the call to the server that is in progress. Closing the window during a run cancels it first.
 
-`AIConnection` (`TAIConnection`) and `AIChatAgent` (`TAIChatAgent`) sit on the form, configured and with their events
-set in the designer: change the default provider in `AIConnection.DriverName`, the instructions in
-`AIChatAgent.Instructions`. Only the bridged tools are added at run time, to `AIChatAgent.Tools`. The agent runs on a
-thread of its own; SmartCoreAI raises its events on the main thread.
+Click a tool in the list, and its hint has the name on the server and the description.
 
-## What the bridge does
+The questions of one session are one conversation, also when you change provider in between.
 
-- Names each tool `<prefix>_<name>`, every character outside `[a-zA-Z0-9_-]` (an MCP name may carry dots) becoming `_`.
-  The console demo uses the prefix `mcp`.
-- Keeps every name within 64 characters, the limit shared by OpenAI, Claude and Gemini. No SmartCoreAI driver checks
-  the length, and only Claude's maps a dot to `_` (OpenAI splits the name at the first dot, Gemini sends it as is). A longer name is cut to 55 characters and ends with `_` and the
-  8-hex-digit FNV-1a hash of the MCP name, e.g. `tasks_a_very_long_tool_name_that_goes_well_beyond_the_s_f3fa733e`:
-  the same tool gets the same name on every connection, and two long names sharing their first 55 characters stay
-  apart. The same suffix keeps apart two tools of one server that clean to the same name, compared
-  case-insensitively as SmartCoreAI does (`fs.read.dir` and `fs_read_dir`). A name already on the agent, from another
-  bridge or the application's own tools, means the prefix is in use: `AddTools` raises before adding anything. The
-  prefix itself is limited to 32 characters, so a cut name keeps at least 22 of the MCP name.
-- One bridge per server: several bridges can add their tools to the same `TAITools`. Call each one's
-  `ConfigureContext` from `OnConfigure`, and `RemoveTools` before freeing a bridge whose agent lives on (the tool
-  items' `OnExecute` points at the bridge).
-- `ConfigureContext`, called from the agent's `OnConfigure`, sends the bridged tools as non-strict: SmartCoreAI marks
-  every function tool strict, and the strict mode of OpenAI and Claude refuses most MCP schemas.
-- Leaves out the tools that are only for an MCP App (`_meta.ui.visibility` without `model`).
-- Sends a whole number as such: a driver may read `3` as `3.0`, which a server may refuse for an integer.
-- Maps the result: `structuredContent` as JSON (the mirrored text items are skipped), text as text, a resource link as
-  text with its URI. A PNG, JPEG or WebP image is given as an image when `TakesImages` is True; any other binary content
-  becomes a text that says what it was.
-- Forwards the agent's `Cancel` to `TMCPClient.Cancel`, which tells the server.
+## Where to Look in the Code
 
-`TakesImages` is False by default. The demos set it for Claude, OpenAI and Gemini: the Ollama driver ends the run with an
-error for an image in a tool result. For the same reason, a conversation that already has an image cannot go on with
-Ollama.
+| What | Console | VCL |
+|---|---|---|
+| Making the client: HTTP, stdio, npx | `CreateClient` | `CreateClient` |
+| Connecting, and adding the tools | `Run` | `btnConnectClick` |
+| `ConfigureContext`, without which the providers refuse most MCP tools | `TAgentEvents.Configure` | `AIChatAgentConfigure`, for every bridge |
+| Tracing the calls | `TAgentEvents.ToolCall` | `AIChatAgentToolCall` |
+| Images in the results: `TakesImages` | `Run` | `btnSendClick` |
+| Removing a server | | `btnDisconnectClick` |
+| Running the agent in a thread | | `btnSendClick` |
 
-To ask the user before a call, write in `AContext.Output` from the agent's `OnToolCall`: that is the answer for the
-model, and the server is not called. The demos only trace the calls.
+In the VCL demo `AIConnection` and `AIChatAgent` are on the form, with their events: change there the default provider and
+the instructions. Only the tools are added at run time.
 
-## Limits
+## What the Demos Do Not Do
 
-- A tool result with `isError` becomes an exception, `EMCPToolError`: SmartCoreAI's `SetError` replaces the content with
-  the message.
-- No refresh on `list_changed`; the tool list is read once, by `AddTools`.
-- Calls through one bridge run one at a time.
+- **They do not ask before a call.** The model can call any tool of the servers you connect, also one that deletes
+  something. An application should ask, from `OnToolCall`: see
+  [Asking the User Before a Call](../../Docs/smartcoreai.md#asking-the-user-before-a-call).
+- They give the model only the tools, not the resources and the prompts of the servers. `ResourceTools` of the bridge is
+  off.
+- They do not notice when the tools of a server change. In the VCL demo, disconnect the server and connect it again.
+
+## If Something Goes Wrong
+
+- **The model of the driver is not found.** Providers retire their models: choose another one, with `--model` or in
+  **Model**. The demos do it already for OpenAI, whose default in SmartCore AI, `gpt-5-nano`, is gone.
+- **Ollama fails after an image.** Its driver takes no image in the result of a tool. The demos send it a text instead, but
+  an image that another provider has already received stays in the conversation: start the demo again.
+- **`The prefix "..." is already used by another server`**, or **`The agent already has a tool named "..."`**: write a
+  different **Prefix**. The server has not been added.

@@ -816,6 +816,7 @@ LClient.OnTrace :=
 
 ## See Also
 
+- [smartcoreai.md](smartcoreai.md) — giving the tools, the resources and the prompts of a server to an AI model
 - `Demo/MCPClient` — the console client demo and its README
 - `Demo/MCPExplorer` — a VCL client that shows what a server exposes
 - [response.md](response.md) — the server side of MRTR

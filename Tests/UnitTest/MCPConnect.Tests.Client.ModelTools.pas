@@ -99,6 +99,8 @@ type
     [Test]
     procedure TestClear;
     [Test]
+    procedure TestAdd;
+    [Test]
     procedure TestSameToolTwice;
     [Test]
     procedure TestSameNameInAnotherCaseIsAnotherTool;
@@ -478,6 +480,30 @@ begin
   LTool := AddTool('one', '{"ui":{"visibility":["app"]}}');
   LTool.UI.ResourceUri := 'ui://app';
   Assert.AreEqual('{"ui":{"visibility":["app"],"resourceUri":"ui://app"}}', LTool.Meta.ToJSON.Replace('\/', '/'));
+end;
+
+procedure TMCPModelToolsTest.TestAdd;
+var
+  LFree, LTaken: TMCPTool;
+begin
+  AddTool('taken');
+  Loaded('p');
+  LFree := TMCPTool.Create;
+  LTaken := TMCPTool.Create;
+  try
+    LFree.Name := 'free';
+    LTaken.Name := 'Taken';
+    FTools.Add(LFree, 'p');
+    FTools.Add(LTaken, 'p');
+    Assert.AreEqual<Integer>(3, Length(FTools.Names));
+    Assert.AreSame(FList[0], FTools.Find('p_taken'), 'The one of the server keeps its name');
+    Assert.AreSame(LFree, FTools.Find('p_free'));
+    Assert.StartsWith('p_Taken_', FTools.Names[2]);
+    Assert.AreSame(LTaken, FTools.Find(FTools.Names[2]));
+  finally
+    LFree.Free;
+    LTaken.Free;
+  end;
 end;
 
 initialization

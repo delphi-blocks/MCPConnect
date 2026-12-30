@@ -57,9 +57,16 @@ type
     /// </summary>
     FSentSchemas: string;
 
+    FRefused: string;
+
     procedure Configure(Sender: TObject; AContext: TAIAgentContext);
     procedure BeforeRequest(Sender: TObject; ARequest: TObject);
     procedure OwnExecute(Sender: TObject; AContext: TAIToolContext);
+
+    /// <summary>
+    ///   For OnToolCall: refuses the calls to FRefused.
+    /// </summary>
+    procedure Refuse(Sender: TObject; AContext: TAIToolContext);
 
     function NewAgent: TAIChatAgent;
 
@@ -75,6 +82,11 @@ type
     ///   One for each line, "name arguments".
     /// </param>
     function Run(const ACalls: string): string;
+
+    /// <summary>
+    ///   Runs a call that hangs, and cancels the agent once the server has it.
+    /// </summary>
+    procedure RunAndCancel(const ACall: string = 'hang {}');
 
     /// <summary>
     ///   What the model got for each call, with a semicolon between them. The contents of one have a "+" between them: a text as
@@ -136,15 +148,8 @@ type
   [TestFixture]
   TMCPToolBridgeTest = class(TBridgeTestBase)
   private
-    FRefused: string;
-    procedure Refuse(Sender: TObject; AContext: TAIToolContext);
     procedure CancelAgent(Sender: TObject; AContext: TAIToolContext);
     procedure ExecuteWithoutBridge(Sender: TObject; AContext: TAIToolContext);
-
-    /// <summary>
-    ///   Runs the tool that hangs, and cancels the agent once the server has the call.
-    /// </summary>
-    procedure RunAndCancel;
   public
     // Tools of an agent
 
@@ -210,6 +215,79 @@ type
     procedure TestCallAfterACancel;
     [Test]
     procedure TestCancelOfAnotherAgent;
+  end;
+
+  /// <summary>
+  ///   The two tools of ResourceTools, on with the prefix "s" unless a test says otherwise.
+  /// </summary>
+  [TestFixture]
+  TMCPResourceToolsTest = class(TBridgeTestBase)
+  private
+    procedure AddTools;
+
+    /// <summary>
+    ///   What the model gets when it reads AUri.
+    /// </summary>
+    function Read(const AUri: string): string;
+  public
+    [Test]
+    procedure TestOff;
+    [Test]
+    procedure TestTools;
+    [Test]
+    procedure TestServerWithoutTools;
+    [Test]
+    procedure TestServerWithTheSameName;
+    [Test]
+    procedure TestPrefixInUseAddsNothing;
+    [Test]
+    procedure TestRemoveTools;
+
+    [Test]
+    procedure TestList;
+    [Test]
+    procedure TestListWithoutResources;
+    [Test]
+    procedure TestListWithoutTemplates;
+    [Test]
+    procedure TestListOverTheLimit;
+    [Test]
+    procedure TestListWithALowLimitForTheReads;
+
+    [Test]
+    procedure TestText;
+    [Test]
+    procedure TestMoreContents;
+    [Test]
+    procedure TestBinary;
+    [Test]
+    procedure TestImage;
+    [Test]
+    [TestCase('No contents', '')]
+    [TestCase('Empty text', '{"uri":"a://b","text":""}', '|')]
+    procedure TestEmpty(const AContents: string);
+    [Test]
+    procedure TestUnknownUri;
+    [Test]
+    [TestCase('None', '{}')]
+    [TestCase('Empty', '{"uri":""}')]
+    [TestCase('Null', '{"uri":null}')]
+    [TestCase('A number', '{"uri":1}')]
+    procedure TestNoUri(const AArguments: string);
+    [Test]
+    [TestCase('Under', '6,12345')]
+    [TestCase('Exact', '5,12345')]
+    [TestCase('No limit', '0,12345')]
+    [TestCase('Over', '4,1234+(cut here: these are the first 4 characters of 5; and you cannot be given the others)')]
+    procedure TestLimit(AMax: Integer; const AExpected: string);
+    [Test]
+    procedure TestLimitOfMoreContents;
+    [Test]
+    procedure TestLimitInsideACharacter;
+    [Test]
+    procedure TestRefused;
+    [Test]
+    procedure TestCancel;
   end;
 
   [TestFixture]
@@ -426,7 +504,7 @@ end;
 
 { TMCPToolBridgeTest }
 
-procedure TMCPToolBridgeTest.Refuse(Sender: TObject; AContext: TAIToolContext);
+procedure TBridgeTestBase.Refuse(Sender: TObject; AContext: TAIToolContext);
 begin
   if AContext.ToolName = FRefused then
     AContext.Output.AddText('The user has refused this call.');
@@ -442,7 +520,7 @@ begin
   AContext.Output.AddText('without the bridge');
 end;
 
-procedure TMCPToolBridgeTest.RunAndCancel;
+procedure TBridgeTestBase.RunAndCancel(const ACall: string);
 var
   LThread: TThread;
 begin
@@ -455,7 +533,7 @@ begin
   LThread.FreeOnTerminate := False;
   try
     LThread.Start;
-    FAgent.Execute('hang {}');
+    FAgent.Execute(ACall);
     LThread.WaitFor;
   finally
     LThread.Free;
@@ -855,6 +933,240 @@ begin
   end;
 end;
 
+{ TMCPResourceToolsTest }
+
+procedure TMCPResourceToolsTest.AddTools;
+begin
+  FBridge.ResourceTools := True;
+  FBridge.AddTools(FAgent.Tools, 's');
+end;
+
+function TMCPResourceToolsTest.Read(const AUri: string): string;
+begin
+  Result := Run('s_read_resource {"uri":"' + AUri + '"}');
+end;
+
+procedure TMCPResourceToolsTest.TestOff;
+begin
+  FServer.AddTool('a', '');
+  FServer.AddResource('a://b', '');
+  Assert.AreEqual(1, FBridge.AddTools(FAgent.Tools, 's'));
+  Assert.AreEqual('s_a', Names(FAgent));
+end;
+
+procedure TMCPResourceToolsTest.TestTools;
+var
+  LName: string;
+  LRead: TAICustomTool;
+begin
+  FServer.AddTool('a', '{"type":"text","text":"ok"}');
+  FBridge.ResourceTools := True;
+  Assert.AreEqual(3, FBridge.AddTools(FAgent.Tools, 's'));
+  Assert.AreEqual('s_a,s_list_resources,s_read_resource', Names(FAgent));
+
+  LRead := FAgent.Tools.FindTool('s_read_resource');
+  Assert.IsTrue(FBridge.TryGetMCPName(LRead, LName));
+  Assert.AreEqual('read_resource', LName);
+  Assert.IsTrue(FBridge.IsResourceTool(LRead));
+  Assert.IsFalse(FBridge.IsResourceTool(FAgent.Tools.FindTool('s_a')));
+  Assert.IsFalse(FBridge.IsResourceTool(AddOwn(FAgent.Tools)));
+
+  Assert.AreEqual('ok', Run('s_a {}'));
+  Assert.AreEqual('s_a,s_list_resources,s_read_resource,own!', FSentTools, 'Not strict');
+  Assert.Contains(FSentSchemas, '"required":["uri"]');
+end;
+
+procedure TMCPResourceToolsTest.TestServerWithoutTools;
+begin
+  FServer.AddResource('a://b', '{"uri":"a://b","text":"one"}');
+  AddTools;
+  Assert.AreEqual('one', Read('a://b'));
+end;
+
+procedure TMCPResourceToolsTest.TestServerWithTheSameName;
+var
+  LOurs: string;
+begin
+  FServer.AddTool('read_resource', '{"type":"text","text":"of the server"}');
+  FServer.AddResource('a://b', '{"uri":"a://b","text":"of the bridge"}');
+  AddTools;
+  LOurs := FAgent.Tools.Functions[2].Name;
+  Assert.StartsWith('s_read_resource_', LOurs);
+  Assert.IsFalse(FBridge.IsResourceTool(FAgent.Tools.FindTool('s_read_resource')));
+  Assert.IsTrue(FBridge.IsResourceTool(FAgent.Tools.FindTool(LOurs)));
+  Assert.AreEqual('of the server;of the bridge', Run('s_read_resource {}'#10 + LOurs + ' {"uri":"a://b"}'));
+end;
+
+procedure TMCPResourceToolsTest.TestPrefixInUseAddsNothing;
+begin
+  AddOwn(FAgent.Tools).Name := 's_read_resource';
+  FServer.AddTool('a', '');
+  Assert.WillRaise(AddTools, EMCPToolBridgeError);
+  Assert.AreEqual('s_read_resource', Names(FAgent));
+end;
+
+procedure TMCPResourceToolsTest.TestRemoveTools;
+begin
+  FServer.AddTool('a', '');
+  AddTools;
+  AddOwn(FAgent.Tools);
+  FBridge.RemoveTools(FAgent.Tools);
+  Assert.AreEqual('own', Names(FAgent));
+
+  FBridge.ResourceTools := False;
+  FBridge.AddTools(FAgent.Tools, 's');
+  Assert.AreEqual('own,s_a', Names(FAgent));
+end;
+
+procedure TMCPResourceToolsTest.TestList;
+begin
+  FServer.AddResource('a://b', '', ',"mimeType":"text/plain","description":"What it is"');
+  FServer.AddResource('ui://page', '');
+  FServer.AddResource('a://c', '');
+  FServer.AddTemplate('a://{id}');
+  FServer.AddTemplate('UI://{id}');
+  AddTools;
+  Assert.AreEqual('{"resources":[{"name":"r","uri":"a://b","mimeType":"text/plain","description":"What it is"},' +
+    '{"name":"r","uri":"a://c"}],"templates":[{"name":"t","uriTemplate":"a://{id}"}]}',
+    Run('s_list_resources {}').Replace('\/', '/'));
+end;
+
+procedure TMCPResourceToolsTest.TestListWithoutResources;
+begin
+  AddTools;
+  Assert.AreEqual('{"resources":[],"templates":[]}', Run('s_list_resources {}'));
+end;
+
+procedure TMCPResourceToolsTest.TestListWithoutTemplates;
+begin
+  FServer.AddResource('a:b', '');
+  AddTools;
+  Assert.AreEqual('{"resources":[{"name":"r","uri":"a:b"}],"templates":[]}', Run('s_list_resources {}'));
+end;
+
+procedure TMCPResourceToolsTest.TestListOverTheLimit;
+begin
+  // The third one would have room, but the list has no holes
+  FServer.AddResource('a:1', '');
+  FServer.AddResource('a:2', '', ',"description":"' + StringOfChar('x', 50000) + '"');
+  FServer.AddResource('a:3', '');
+  FServer.AddTemplate('a:{id}');
+  AddTools;
+  Assert.AreEqual('{"resources":[{"name":"r","uri":"a:1"}],"templates":[],' +
+    '"note":"The list is not complete: 3 more are left out, because there is no room for them"}', Run('s_list_resources {}'));
+end;
+
+procedure TMCPResourceToolsTest.TestListWithALowLimitForTheReads;
+begin
+  // Without the URIs the model would guess them
+  FServer.AddResource('a:1', '');
+  FBridge.MaxResourceText := 1;
+  AddTools;
+  Assert.AreEqual('{"resources":[{"name":"r","uri":"a:1"}],"templates":[]}', Run('s_list_resources {}'));
+end;
+
+procedure TMCPResourceToolsTest.TestText;
+begin
+  FServer.AddResource('a://b', '{"uri":"a://b","text":"one"}');
+  AddTools;
+  Assert.AreEqual('one', Read('a://b'));
+  Assert.AreEqual('read a://b', FServer.Calls);
+  Assert.AreEqual('done', FAgent.OutputText);
+end;
+
+procedure TMCPResourceToolsTest.TestMoreContents;
+begin
+  FServer.AddResource('a://b', '{"uri":"a://b","text":"one"},{"uri":"a://c","text":"two"}');
+  AddTools;
+  Assert.AreEqual('one+two', Read('a://b'));
+end;
+
+procedure TMCPResourceToolsTest.TestBinary;
+begin
+  FServer.AddResource('a://b', '{"uri":"a://b","mimeType":"image/png","blob":"AQID"},{"uri":"a://b","blob":"AQID"}');
+  AddTools;
+  Assert.AreEqual(Format(NOT_GIVEN, ['image/png']) + '+' + Format(NOT_GIVEN, ['unknown']), Read('a://b'));
+end;
+
+procedure TMCPResourceToolsTest.TestImage;
+begin
+  FServer.AddResource('a://b', '{"uri":"a://b","mimeType":"image/png","blob":"AQID"}');
+  FBridge.TakesImages := True;
+  // An image is not text
+  FBridge.MaxResourceText := 1;
+  AddTools;
+  Assert.AreEqual('Image image/png 010203', Read('a://b'));
+end;
+
+procedure TMCPResourceToolsTest.TestEmpty(const AContents: string);
+begin
+  FServer.AddResource('a://b', AContents);
+  AddTools;
+  Assert.AreEqual('(the resource is empty)', Read('a://b'));
+end;
+
+procedure TMCPResourceToolsTest.TestUnknownUri;
+begin
+  AddTools;
+  Assert.Contains(Read('a:gone'), 'There is no a:gone');
+  Assert.AreEqual('done', FAgent.OutputText, 'The model goes on');
+end;
+
+procedure TMCPResourceToolsTest.TestNoUri(const AArguments: string);
+begin
+  AddTools;
+  Assert.Contains(Run('s_read_resource ' + AArguments), 'EMCPToolError');
+  Assert.AreEqual('', FServer.Calls);
+end;
+
+procedure TMCPResourceToolsTest.TestLimit(AMax: Integer; const AExpected: string);
+begin
+  FServer.AddResource('a://b', '{"uri":"a://b","text":"12345"}');
+  FBridge.MaxResourceText := AMax;
+  AddTools;
+  // A comma would end the argument of the test case
+  Assert.AreEqual(AExpected.Replace(';', ','), Read('a://b'));
+end;
+
+procedure TMCPResourceToolsTest.TestLimitOfMoreContents;
+begin
+  // One limit for all of them
+  FServer.AddResource('a://b', '{"uri":"a://b","text":"123"},{"uri":"a://c","text":"456"},{"uri":"a://d","text":"789"}');
+  FBridge.MaxResourceText := 5;
+  AddTools;
+  Assert.AreEqual('123+45+(cut here: these are the first 2 characters of 3, and you cannot be given the others)+' +
+    '(the text of a://d, 3 characters, is left out: there is no room for it)', Read('a://b'));
+end;
+
+procedure TMCPResourceToolsTest.TestLimitInsideACharacter;
+begin
+  // The escape of a character made of two
+  FServer.AddResource('a://b', '{"uri":"a://b","text":"1\uD83D\uDE002"}');
+  FBridge.MaxResourceText := 2;
+  AddTools;
+  Assert.StartsWith('1+(cut here: these are the first 1 characters of 4', Read('a://b'));
+end;
+
+procedure TMCPResourceToolsTest.TestRefused;
+begin
+  FServer.AddResource('a://b', '{"uri":"a://b","text":"one"}');
+  AddTools;
+  FRefused := 's_read_resource';
+  FAgent.OnToolCall := Refuse;
+  Assert.AreEqual('The user has refused this call.', Read('a://b'));
+  Assert.AreEqual('', FServer.Calls, 'The server must not know');
+end;
+
+procedure TMCPResourceToolsTest.TestCancel;
+begin
+  FServer.AddResource(TFakeServer.HANG, '{"uri":"hang","text":"late"}');
+  AddTools;
+  RunAndCancel('s_read_resource {"uri":"hang"}');
+  Assert.IsTrue(FServer.Interrupted, 'The agent has waited for the server');
+  Assert.IsTrue(FAgent.State = TAIAgentState.Cancelled);
+  Assert.AreEqual('', Results(FAgent), 'A cancel is not an answer');
+end;
+
 { TMCPAgentMessagesTest }
 
 function TMCPAgentMessagesTest.Turn(const AText: string; AFromModel: Boolean): TMCPModelTurn;
@@ -957,6 +1269,7 @@ end;
 initialization
   TDUnitX.RegisterTestFixture(TMCPMapContentsTest);
   TDUnitX.RegisterTestFixture(TMCPToolBridgeTest);
+  TDUnitX.RegisterTestFixture(TMCPResourceToolsTest);
   TDUnitX.RegisterTestFixture(TMCPAgentMessagesTest);
 
 end.

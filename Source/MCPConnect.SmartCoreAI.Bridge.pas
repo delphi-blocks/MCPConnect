@@ -28,13 +28,14 @@ interface
 {$I MCPConnect.inc}
 
 uses
-  System.SysUtils, System.Classes, System.SyncObjs, System.Generics.Collections,
+  System.SysUtils, System.Classes, System.SyncObjs, System.JSON, System.Generics.Collections,
 
   SmartCoreAI.Comp,
 
   MCPConnect.Client,
   MCPConnect.Client.ModelMessages,
   MCPConnect.Client.ModelTools,
+  MCPConnect.MCP.Types.Resources,
   MCPConnect.MCP.Types.Tool,
   MCPConnect.MCP.Types.Tools;
 
@@ -168,9 +169,44 @@ type
     FLists: TObjectList<TMCPTools>;
     FPrefix: string;
     FTakesImages: Boolean;
+    FResourceTools: Boolean;
+    FMaxResourceText: Integer;
 
-    function CallTool(AContext: TAIToolContext): TCallToolResult;
+    /// <summary>
+    ///   Runs ACall, which asks something to the server, one at a time and until the agent is cancelled.
+    /// </summary>
+    procedure CallServer(AContext: TAIToolContext; const ACall: TProc);
+
+    /// <summary>
+    ///   Adds the two tools of ResourceTools to AList, which owns them, and to AModelTools.
+    /// </summary>
+    procedure AddResourceTools(AList: TMCPTools; AModelTools: TMCPModelTools; const APrefix: string);
+
+    /// <summary>
+    ///   What the server has, as JSON.
+    /// </summary>
+    function ResourceList(AResources: TMCPResources; ATemplates: TMCPTemplates): TJSONObject;
+
+    procedure ListResources(AContext: TAIToolContext);
+    procedure ReadResource(AContext: TAIToolContext);
+    procedure CallTool(AContext: TAIToolContext);
     procedure ExecuteTool(Sender: TObject; AContext: TAIToolContext);
+  private const
+    /// <summary>
+    ///   In characters.
+    /// </summary>
+    MAX_RESOURCE_LIST = 50000;
+  public const
+    /// <summary>
+    ///   The names of the two tools of ResourceTools, before the prefix.
+    /// </summary>
+    LIST_RESOURCES = 'list_resources';
+    READ_RESOURCE = 'read_resource';
+
+    /// <summary>
+    ///   Of MaxResourceText: more or less 12000 tokens.
+    /// </summary>
+    DEFAULT_MAX_RESOURCE_TEXT = 50000;
   public
     /// <param name="AClient">
     ///   Owned by the bridge from now on. It has to be connected before AddTools.
@@ -183,7 +219,7 @@ type
     destructor Destroy; override;
 
     /// <summary>
-    ///   Asks the server for its tools and adds to ATools those that are for a model. Returns how many they are.
+    ///   Asks the server for its tools and adds to ATools those that are for a model, and the two of ResourceTools. Returns how many they are.
     /// </summary>
     /// <param name="APrefix">
     ///   See TMCPModelTools.Load. Empty for none.
@@ -202,7 +238,8 @@ type
     procedure RemoveTools(ATools: TAITools);
 
     /// <summary>
-    ///   The name that the server gives to ATool. False when it is not of this bridge.
+    ///   The name that the server gives to ATool, LIST_RESOURCES or READ_RESOURCE for one of ResourceTools. 
+    ///   False when it is not of this bridge.
     /// </summary>
     function TryGetMCPName(ATool: TAICustomTool; out AName: string): Boolean;
 
@@ -210,6 +247,11 @@ type
     ///   The MCP tool behind ATool, which lives until RemoveTools; nil when it is not of this bridge.
     /// </summary>
     function FindTool(ATool: TAICustomTool): TMCPTool;
+
+    /// <summary>
+    ///   Whether ATool is one of the two of ResourceTools: the server may have a tool of its own with the same name.
+    /// </summary>
+    function IsResourceTool(ATool: TAICustomTool): Boolean;
 
     /// <summary>
     ///   To call from OnConfigure of the agent: see TMCPAgentTools.ConfigureContext.
@@ -231,14 +273,30 @@ type
     ///   there was one. The driver of Ollama, for example, ends the run with an error for an image.
     /// </summary>
     property TakesImages: Boolean read FTakesImages write FTakesImages;
+
+    /// <summary>
+    ///   Makes AddTools add two tools more, with which the model lists the resources of the server and reads one. False by
+    ///   default, because the model can then read all that the server exposes, and that goes to the provider. OnToolCall of the
+    ///   agent can refuse a read, as any other call. It counts when AddTools is called.
+    /// </summary>
+    property ResourceTools: Boolean read FResourceTools write FResourceTools;
+
+    /// <summary>
+    ///   How many characters of text one read may give to the model, which is told what was left out: a large file fills the
+    ///   context, and is paid for again at each request. 0 for no limit. An image does not count. The list of the resources has a
+    ///   fixed limit of its own, because without the URIs the model can only guess them.
+    /// </summary>
+    property MaxResourceText: Integer read FMaxResourceText write FMaxResourceText;
   end;
 
 implementation
 
 uses
-  System.StrUtils, System.JSON, System.NetEncoding,
+  System.Character, System.StrUtils, System.NetEncoding,
 
   SmartCoreAI.Driver.Models,
+
+  JRPC.Core,
 
   MCPConnect.MCP.Types.Base;
 
@@ -247,6 +305,17 @@ const
   SResourceLinkFmt = 'Resource link: %s <%s>';
   SNoContent = '(the tool has answered without any content)';
   SFailedWithoutText = 'The tool has failed without saying why';
+  SListDescription = 'Lists the resources of the server, such as files or records, with the URI to read each one. A template is ' +
+    'an RFC 6570 URI with parts to fill in.';
+  SReadDescription = 'Reads a resource of the server, by its URI.';
+  SReadSchema = '{"type":"object","properties":{"uri":{"type":"string","description":"The URI, from the list of the resources, ' +
+    'from a filled template or from a resource link"}},"required":["uri"]}';
+  SListSchema = '{"type":"object"}';
+  SListCutFmt = 'The list is not complete: %d more are left out, because there is no room for them';
+  SEmptyResource = '(the resource is empty)';
+  SNoUri = 'The argument "uri" is missing, or is not a text';
+  SCutFmt = '(cut here: these are the first %d characters of %d, and you cannot be given the others)';
+  SNoRoomFmt = '(the text of %s, %d characters, is left out: there is no room for it)';
   SNoTurns = 'There is nothing to say to the model';
   SLastTurnOfModel = 'The last turn is of the model: the user has to say something after it';
 
@@ -262,6 +331,11 @@ type
     destructor Destroy; override;
   end;
 
+  /// <summary>
+  ///   A tool that the server does not have: the bridge does it.
+  /// </summary>
+  TResourceTool = class(TMCPTool);
+
 procedure AddTextContent(AOutput: TAIToolResult; const AText: string);
 begin
   // The driver of Ollama refuses the whole message for an empty one
@@ -276,6 +350,20 @@ begin
       TAIContentKind.Image).MimeType := AMimeType.ToLower
   else
     AOutput.AddText(TMCPModelPart.NotGiven(AMimeType, Int64(Length(ABase64)) * 3 div 4));
+end;
+
+/// <summary>
+///   Runs ARequest, unless the server does not know its method: it may have resources and no templates, or neither.
+/// </summary>
+procedure RunIfKnown(const ARequest: TProc);
+begin
+  try
+    ARequest();
+  except
+    on E: EJRPCRemoteError do
+      if E.Code <> JRPC_METHOD_NOT_FOUND then
+        raise;
+  end;
 end;
 
 { TAgentTool }
@@ -482,6 +570,7 @@ begin
   FCallLock := TCriticalSection.Create;
   FAgentTools := TMCPAgentTools.Create;
   FLists := TObjectList<TMCPTools>.Create(True);
+  FMaxResourceText := DEFAULT_MAX_RESOURCE_TEXT;
 end;
 
 destructor TMCPToolBridge.Destroy;
@@ -503,6 +592,8 @@ begin
   try
     LModelTools := TMCPModelTools.Create;
     LModelTools.Load(LList, APrefix);
+    if FResourceTools then
+      AddResourceTools(LList, LModelTools, APrefix);
     FAgentTools.Add(LModelTools, ATools, ExecuteTool);
     Result := Length(LModelTools.Names);
     FPrefix := APrefix;
@@ -515,6 +606,26 @@ begin
     LModelTools.Free;
     LList.Free;
   end;
+end;
+
+procedure TMCPToolBridge.AddResourceTools(AList: TMCPTools; AModelTools: TMCPModelTools; const APrefix: string);
+
+  procedure AddTool(const AName, ADescription, ASchema: string);
+  var
+    LTool: TResourceTool;
+  begin
+    LTool := TResourceTool.Create;
+    AList.Add(LTool);
+    LTool.Name := AName;
+    LTool.Description := ADescription;
+    LTool.ExchangeInputSchema(TJSONObject.ParseJSONValue(ASchema) as TJSONObject);
+    LTool.Annotations.ReadOnlyHint := True;
+    AModelTools.Add(LTool, APrefix);
+  end;
+
+begin
+  AddTool(LIST_RESOURCES, SListDescription, SListSchema);
+  AddTool(READ_RESOURCE, SReadDescription, SReadSchema);
 end;
 
 procedure TMCPToolBridge.RemoveTools(ATools: TAITools);
@@ -552,53 +663,59 @@ begin
     AName := LTool.Name;
 end;
 
+function TMCPToolBridge.IsResourceTool(ATool: TAICustomTool): Boolean;
+begin
+  Result := FindTool(ATool) is TResourceTool;
+end;
+
 procedure TMCPToolBridge.ConfigureContext(AContext: TAIAgentContext);
 begin
   FAgentTools.ConfigureContext(AContext);
 end;
 
-function TMCPToolBridge.CallTool(AContext: TAIToolContext): TCallToolResult;
+procedure TMCPToolBridge.CallServer(AContext: TAIToolContext; const ACall: TProc);
 var
-  LArguments: TJSONObject;
   LCanceller: TCanceller;
 begin
   LCanceller := nil;
-  LArguments := TMCPModelTools.Arguments(AContext.Arguments);
+  // One call at a time: two agents may share the bridge
+  FCallLock.Enter;
   try
-    // One call at a time: two agents may share the bridge
-    FCallLock.Enter;
     try
-      try
-        // Raises when the agent has been cancelled already. From a thread and more than once, because a request that is about to
-        // leave escapes a single Cancel, and the agent would wait for the answer of the server
-        AContext.OnCancel :=
-          procedure
-          begin
-            if not Assigned(LCanceller) then
-              LCanceller := TCanceller.Create(FClient);
-          end;
-        // What a cancelled call raises does not get to the model: SmartCore AI looks at the cancel before it writes an error
-        Result := FClient.CallTool(FindTool(AContext.Tool).Name, LArguments);
-      finally
-        // After this no canceller is created, and the one there is must not reach the next call
-        AContext.OnCancel := nil;
-        LCanceller.Free;
-      end;
+      // Raises when the agent has been cancelled already. From a thread and more than once, because a request that is about to
+      // leave escapes a single Cancel, and the agent would wait for the answer of the server
+      AContext.OnCancel :=
+        procedure
+        begin
+          if not Assigned(LCanceller) then
+            LCanceller := TCanceller.Create(FClient);
+        end;
+      // What a cancelled call raises does not get to the model: SmartCore AI looks at the cancel before it writes an error
+      ACall();
     finally
-      FCallLock.Leave;
+      // After this no canceller is created, and the one there is must not reach the next call
+      AContext.OnCancel := nil;
+      LCanceller.Free;
     end;
   finally
-    LArguments.Free;
+    FCallLock.Leave;
   end;
 end;
 
-procedure TMCPToolBridge.ExecuteTool(Sender: TObject; AContext: TAIToolContext);
+procedure TMCPToolBridge.CallTool(AContext: TAIToolContext);
 var
+  LArguments: TJSONObject;
   LResult: TCallToolResult;
   LText: string;
 begin
-  LResult := CallTool(AContext);
+  LResult := nil;
+  LArguments := TMCPModelTools.Arguments(AContext.Arguments);
   try
+    CallServer(AContext,
+      procedure
+      begin
+        LResult := FClient.CallTool(FindTool(AContext.Tool).Name, LArguments);
+      end);
     TMCPAgentTools.MapContents(LResult, FTakesImages, AContext.Output);
     // SmartCore AI 1.1 has no other way to say that a tool has failed. The message takes the place of the content, so it is it
     if LResult.IsError.GetValueOrDefault(False) then
@@ -608,7 +725,169 @@ begin
     end;
   finally
     LResult.Free;
+    LArguments.Free;
   end;
+end;
+
+function TMCPToolBridge.ResourceList(AResources: TMCPResources; ATemplates: TMCPTemplates): TJSONObject;
+var
+  LLength, LOmitted: Integer;
+
+  procedure AddItem(AItems: TJSONArray; AResource: TMCPResourceBase; const AUriName, AUri: string);
+  var
+    LItem: TJSONObject;
+  begin
+    // The pages of the MCP Apps are not for a model
+    if AUri.StartsWith('ui://', True) then
+      Exit;
+
+    LItem := TJSONObject.Create;
+    LItem.AddPair('name', AResource.Name);
+    LItem.AddPair(AUriName, AUri);
+    if AResource.MimeType.GetValueOrDefault('') <> '' then
+      LItem.AddPair('mimeType', AResource.MimeType.Value);
+    if AResource.Description.GetValueOrDefault('') <> '' then
+      LItem.AddPair('description', AResource.Description.Value);
+
+    // From the first one that has no room, or the model would see a list with holes in it
+    Inc(LLength, Length(LItem.ToJSON));
+    if (LOmitted > 0) or (LLength > MAX_RESOURCE_LIST) then
+    begin
+      Inc(LOmitted);
+      LItem.Free;
+    end
+    else
+      AItems.AddElement(LItem);
+  end;
+
+var
+  LItems: TJSONArray;
+  LResource: TMCPResource;
+  LTemplate: TMCPResourceTemplate;
+begin
+  LLength := 0;
+  LOmitted := 0;
+  Result := TJSONObject.Create;
+  try
+    LItems := TJSONArray.Create;
+    Result.AddPair('resources', LItems);
+    if Assigned(AResources) then
+      for LResource in AResources do
+        AddItem(LItems, LResource, 'uri', LResource.Uri);
+
+    LItems := TJSONArray.Create;
+    Result.AddPair('templates', LItems);
+    if Assigned(ATemplates) then
+      for LTemplate in ATemplates do
+        AddItem(LItems, LTemplate, 'uriTemplate', LTemplate.UriTemplate.GetValueOrDefault(''));
+
+    if LOmitted > 0 then
+      Result.AddPair('note', Format(SListCutFmt, [LOmitted]));
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+procedure TMCPToolBridge.ListResources(AContext: TAIToolContext);
+var
+  LResources: TMCPResources;
+  LTemplates: TMCPTemplates;
+begin
+  LResources := nil;
+  LTemplates := nil;
+  try
+    CallServer(AContext,
+      procedure
+      begin
+        RunIfKnown(
+          procedure
+          begin
+            LResources := FClient.ListResources;
+          end);
+        RunIfKnown(
+          procedure
+          begin
+            LTemplates := FClient.ListResourceTemplates;
+          end);
+      end);
+    AContext.Output.AddJSON(ResourceList(LResources, LTemplates));
+  finally
+    LTemplates.Free;
+    LResources.Free;
+  end;
+end;
+
+procedure TMCPToolBridge.ReadResource(AContext: TAIToolContext);
+var
+  LResult: TReadResourceResult;
+  LContents: TResourceContents;
+  LUri: TJSONValue;
+  LLeft: Integer;
+
+  procedure AddLimited(const AText: string);
+  var
+    LLength: Integer;
+  begin
+    if (FMaxResourceText <= 0) or (Length(AText) <= LLeft) then
+    begin
+      AddTextContent(AContext.Output, AText);
+      Dec(LLeft, Length(AText));
+      Exit;
+    end;
+
+    LLength := LLeft;
+    // Not in the middle of a character made of two
+    if (LLength > 0) and AText[LLength].IsHighSurrogate then
+      Dec(LLength);
+    if LLength > 0 then
+    begin
+      AContext.Output.AddText(Copy(AText, 1, LLength));
+      AContext.Output.AddText(Format(SCutFmt, [LLength, Length(AText)]));
+    end
+    else
+      AContext.Output.AddText(Format(SNoRoomFmt, [LContents.Uri, Length(AText)]));
+    LLeft := 0;
+  end;
+
+begin
+  LUri := nil;
+  if AContext.Arguments is TJSONObject then
+    LUri := TJSONObject(AContext.Arguments).GetValue('uri');
+  if not (LUri is TJSONString) or (LUri is TJSONNumber) or (LUri.Value = '') then
+    raise EMCPToolError.Create(SNoUri);
+
+  LResult := nil;
+  try
+    CallServer(AContext,
+      procedure
+      begin
+        LResult := FClient.ReadResource(LUri.Value);
+      end);
+
+    LLeft := FMaxResourceText;
+    if Assigned(LResult.Contents) then
+      for LContents in LResult.Contents do
+        if LContents is TTextResourceContents then
+          AddLimited(TTextResourceContents(LContents).Text)
+        else if LContents is TBlobResourceContents then
+          AddBinary(AContext.Output, TBlobResourceContents(LContents).Blob, LContents.MimeType.GetValueOrDefault(''),
+            FTakesImages);
+    if AContext.Output.IsEmpty then
+      AContext.Output.AddText(SEmptyResource);
+  finally
+    LResult.Free;
+  end;
+end;
+
+procedure TMCPToolBridge.ExecuteTool(Sender: TObject; AContext: TAIToolContext);
+begin
+  if not IsResourceTool(AContext.Tool) then
+    CallTool(AContext)
+  else if FindTool(AContext.Tool).Name = LIST_RESOURCES then
+    ListResources(AContext)
+  else
+    ReadResource(AContext);
 end;
 
 end.

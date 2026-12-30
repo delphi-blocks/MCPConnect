@@ -58,6 +58,8 @@ type
     FLock: TCriticalSection;
     FAnswers: TDictionary<string, string>;
     FTools: string;
+    FResources: string;
+    FTemplates: string;
     FCalls: string;
     FAborts: Integer;
     FAbortsNeeded: Integer;
@@ -66,6 +68,12 @@ type
     FFreed: TEvent;
     function GetCalls: string;
     procedure WaitHere;
+
+    /// <summary>
+    ///   What is asked by name, as it comes from AddTool or AddResource, as the members of the response.
+    /// </summary>
+    function AnswerOf(const AName, AMember: string): string;
+    procedure Called(const ACall: string);
   public
     constructor Create;
     destructor Destroy; override;
@@ -88,6 +96,22 @@ type
     procedure AddTool(const AName, AAnswer: string; const AMembers: string = '"inputSchema":{"type":"object"}');
 
     /// <summary>
+    ///   Adds a resource. Without one the server does not know resources/list.
+    /// </summary>
+    /// <param name="AAnswer">
+    ///   As in AddTool, with its contents in the place of the content. HANG as AUri does what the tool does.
+    /// </param>
+    /// <param name="AMembers">
+    ///   The other members of its definition, with a comma in front.
+    /// </param>
+    procedure AddResource(const AUri, AAnswer: string; const AMembers: string = '');
+
+    /// <summary>
+    ///   Adds a template. Without one the server does not know resources/templates/list.
+    /// </summary>
+    procedure AddTemplate(const AUriTemplate: string);
+
+    /// <summary>
     ///   Lets the tool that hangs answer.
     /// </summary>
     procedure Release;
@@ -98,7 +122,7 @@ type
     procedure HangAgain;
 
     /// <summary>
-    ///   The calls that arrived, "name arguments", with a semicolon between them.
+    ///   The calls that arrived, "name arguments", with a semicolon between them. For a resource it is "read uri".
     /// </summary>
     property Calls: string read GetCalls;
 
@@ -288,6 +312,21 @@ begin
   FAnswers.AddOrSetValue(AName, AAnswer);
 end;
 
+procedure TFakeServer.AddResource(const AUri, AAnswer, AMembers: string);
+begin
+  if FResources <> '' then
+    FResources := FResources + ',';
+  FResources := FResources + Format('{"name":"r","uri":"%s"%s}', [AUri, AMembers]);
+  FAnswers.AddOrSetValue(AUri, AAnswer);
+end;
+
+procedure TFakeServer.AddTemplate(const AUriTemplate: string);
+begin
+  if FTemplates <> '' then
+    FTemplates := FTemplates + ',';
+  FTemplates := FTemplates + Format('{"name":"t","uriTemplate":"%s"}', [AUriTemplate]);
+end;
+
 procedure TFakeServer.Release;
 begin
   FFreed.SetEvent;
@@ -328,16 +367,62 @@ begin
     raise EJRPCClientError.Create('The request was aborted');
 end;
 
+procedure TFakeServer.Called(const ACall: string);
+begin
+  FLock.Enter;
+  try
+    if FCalls <> '' then
+      FCalls := FCalls + ';';
+    FCalls := FCalls + ACall;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TFakeServer.AnswerOf(const AName, AMember: string): string;
+begin
+  if AName = HANG then
+    WaitHere;
+
+  if not FAnswers.TryGetValue(AName, Result) then
+    Result := '!There is no ' + AName;
+  if Result.StartsWith('!') then
+    Result := '"error":{"code":-32602,"message":"' + Result.Substring(1) + '"}'
+  else if Result.StartsWith('=') then
+    Result := '"result":{"resultType":"complete",' + Result.Substring(1) + '}'
+  else
+    Result := '"result":{"resultType":"complete","' + AMember + '":[' + Result + ']}';
+end;
+
 function TFakeServer.SendAndReceive(const ARequest: string): string;
+
+  function List(const AMember, AItems: string): string;
+  begin
+    if (AItems = '') and (AMember <> 'tools') then
+      Exit('"error":{"code":-32601,"message":"Method not found"}');
+    Result := '"result":{"resultType":"complete","ttlMs":0,"cacheScope":"private","' + AMember + '":[' + AItems + ']}';
+  end;
+
 var
   LRequest: TJSONValue;
   LArguments: TJSONValue;
-  LName, LCall, LAnswer: string;
+  LMethod, LName, LCall, LAnswer: string;
 begin
   LRequest := TJSONObject.ParseJSONValue(ARequest);
   try
-    if LRequest.GetValue<string>('method') = 'tools/list' then
-      LAnswer := '"result":{"resultType":"complete","ttlMs":0,"cacheScope":"private","tools":[' + FTools + ']}'
+    LMethod := LRequest.GetValue<string>('method');
+    if LMethod = 'tools/list' then
+      LAnswer := List('tools', FTools)
+    else if LMethod = 'resources/list' then
+      LAnswer := List('resources', FResources)
+    else if LMethod = 'resources/templates/list' then
+      LAnswer := List('resourceTemplates', FTemplates)
+    else if LMethod = 'resources/read' then
+    begin
+      LName := LRequest.GetValue<string>('params.uri');
+      Called('read ' + LName);
+      LAnswer := AnswerOf(LName, 'contents');
+    end
     else
     begin
       LName := LRequest.GetValue<string>('params.name');
@@ -346,25 +431,8 @@ begin
       LArguments := LRequest.FindValue('params.arguments');
       if Assigned(LArguments) then
         LCall := LCall + ' ' + LArguments.ToJSON;
-      FLock.Enter;
-      try
-        if FCalls <> '' then
-          FCalls := FCalls + ';';
-        FCalls := FCalls + LCall;
-      finally
-        FLock.Leave;
-      end;
-
-      if LName = HANG then
-        WaitHere;
-
-      LAnswer := FAnswers[LName];
-      if LAnswer.StartsWith('!') then
-        LAnswer := '"error":{"code":-32602,"message":"' + LAnswer.Substring(1) + '"}'
-      else if LAnswer.StartsWith('=') then
-        LAnswer := '"result":{"resultType":"complete",' + LAnswer.Substring(1) + '}'
-      else
-        LAnswer := '"result":{"resultType":"complete","content":[' + LAnswer + ']}';
+      Called(LCall);
+      LAnswer := AnswerOf(LName, 'content');
     end;
     Result := '{"jsonrpc":"2.0","id":' + LRequest.FindValue('id').ToJSON + ',' + LAnswer + '}';
   finally

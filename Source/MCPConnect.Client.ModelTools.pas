@@ -73,6 +73,21 @@ type
     procedure Load(AList: TMCPTools; const APrefix: string = '');
 
     /// <summary>
+    ///   Adds a tool of the application to those of the server, after a Load. When the server has one with the same name, that
+    ///   keeps it, and this one gets the name with the hash.
+    /// </summary>
+    /// <param name="ATool">
+    ///   It stays of the caller, as the list of Load.
+    /// </param>
+    /// <param name="APrefix">
+    ///   The one given to Load.
+    /// </param>
+    /// <exception cref="EMCPModelToolsError">
+    ///   The name with the hash is taken too, or APrefix is not valid.
+    /// </exception>
+    procedure Add(ATool: TMCPTool; const APrefix: string = '');
+
+    /// <summary>
     ///   Forgets the tools, which may be about to go.
     /// </summary>
     procedure Clear;
@@ -191,6 +206,19 @@ begin
   for LChar in APrefix do
     if not IsNameChar(LChar) then
       raise EMCPModelToolsError.CreateFmt(SPrefixInvalidFmt, [APrefix]);
+end;
+
+procedure TMCPModelTools.Add(ATool: TMCPTool; const APrefix: string);
+var
+  LName: string;
+begin
+  LName := ModelName(APrefix, ATool.Name,
+    function (AName: string): Boolean
+    begin
+      Result := FTools.ContainsKey(AName.ToLower);
+    end);
+  FTools.Add(LName.ToLower, ATool);
+  FNames := FNames + [LName];
 end;
 
 procedure TMCPModelTools.Clear;

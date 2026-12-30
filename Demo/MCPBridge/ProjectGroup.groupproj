@@ -1,0 +1,48 @@
+﻿<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+    <PropertyGroup>
+        <ProjectGuid>{B2172BA5-E4B0-49A0-A02B-F9CB413CF79D}</ProjectGuid>
+    </PropertyGroup>
+    <ItemGroup>
+        <Projects Include="MCPBridge.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="MCPBrigdeVCL.dproj">
+            <Dependencies/>
+        </Projects>
+    </ItemGroup>
+    <ProjectExtensions>
+        <Borland.Personality>Default.Personality.12</Borland.Personality>
+        <Borland.ProjectType/>
+        <BorlandProject>
+            <Default.Personality/>
+        </BorlandProject>
+    </ProjectExtensions>
+    <Target Name="MCPBridge">
+        <MSBuild Projects="MCPBridge.dproj"/>
+    </Target>
+    <Target Name="MCPBridge:Clean">
+        <MSBuild Projects="MCPBridge.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="MCPBridge:Make">
+        <MSBuild Projects="MCPBridge.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="MCPBrigdeVCL">
+        <MSBuild Projects="MCPBrigdeVCL.dproj"/>
+    </Target>
+    <Target Name="MCPBrigdeVCL:Clean">
+        <MSBuild Projects="MCPBrigdeVCL.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="MCPBrigdeVCL:Make">
+        <MSBuild Projects="MCPBrigdeVCL.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="Build">
+        <CallTarget Targets="MCPBridge;MCPBrigdeVCL"/>
+    </Target>
+    <Target Name="Clean">
+        <CallTarget Targets="MCPBridge:Clean;MCPBrigdeVCL:Clean"/>
+    </Target>
+    <Target Name="Make">
+        <CallTarget Targets="MCPBridge:Make;MCPBrigdeVCL:Make"/>
+    </Target>
+    <Import Project="$(BDS)\Bin\CodeGear.Group.Targets" Condition="Exists('$(BDS)\Bin\CodeGear.Group.Targets')"/>
+</Project>

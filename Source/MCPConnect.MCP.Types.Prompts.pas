@@ -176,6 +176,11 @@ type
     //[NeonIgnore] ContentType: TResultContentType;
 
     constructor Create;
+
+    /// <summary>
+    ///   The Content of the descendant, whatever its type. Owned by the message; nil when there is none.
+    /// </summary>
+    function GetContent: TToolContent; virtual;
   end;
 
   /// <summary>
@@ -191,6 +196,8 @@ type
     constructor Create; overload;
     constructor Create(const ARole: TRole); overload;
     destructor Destroy; override;
+
+    function GetContent: TToolContent; override;
   end;
 
   /// <summary>
@@ -401,6 +408,13 @@ begin
     Result.Description := ADescription;
 end;
 
+{ TPromptMessageBase }
+
+function TPromptMessageBase.GetContent: TToolContent;
+begin
+  Result := nil;
+end;
+
 { TPromptMessage<T> }
 
 constructor TPromptMessage<T>.Create(const ARole: TRole);
@@ -421,6 +435,11 @@ destructor TPromptMessage<T>.Destroy;
 begin
   Content.Free;
   inherited;
+end;
+
+function TPromptMessage<T>.GetContent: TToolContent;
+begin
+  Result := Content;
 end;
 
 { TPromptMessages }

@@ -30,6 +30,7 @@ uses
   DUnitX.Loggers.Console,
   DUnitX.Loggers.Xml.NUnit,
   DUnitX.TestFramework,
+  MCPConnect.Client.ModelMessages in '..\..\Source\MCPConnect.Client.ModelMessages.pas',
   MCPConnect.Client.ModelTools in '..\..\Source\MCPConnect.Client.ModelTools.pas',
   MCPConnect.SmartCoreAI.Bridge in '..\..\Source\MCPConnect.SmartCoreAI.Bridge.pas',
   MCPConnect.Tests.SmartCoreAI.Fakes in 'MCPConnect.Tests.SmartCoreAI.Fakes.pas',

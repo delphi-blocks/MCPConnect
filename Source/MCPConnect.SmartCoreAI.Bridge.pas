@@ -14,8 +14,8 @@
 {******************************************************************************}
 
 /// <summary>
-///   The tools of a MCP server as function tools of a SmartCore AI agent. The application calls the server: the provider of the
-///   model only sees the definitions of the tools and their results.
+///   The tools of a MCP server as function tools of a SmartCore AI agent, and its resources and prompts as messages. The
+///   application calls the server: the provider of the model only sees the definitions of the tools and their results.
 /// </summary>
 /// <remarks>
 ///   It needs SmartCore AI, so Delphi 13, and is in a package of its own: MCPConnectSmartCoreAI. It uses only the public
@@ -33,6 +33,7 @@ uses
   SmartCoreAI.Comp,
 
   MCPConnect.Client,
+  MCPConnect.Client.ModelMessages,
   MCPConnect.Client.ModelTools,
   MCPConnect.MCP.Types.Tool,
   MCPConnect.MCP.Types.Tools;
@@ -103,6 +104,34 @@ type
     ///   becomes a text that says what it was: a driver may refuse the whole message for one of them.
     /// </param>
     class procedure MapContents(AResult: TCallToolResult; ATakesImages: Boolean; AOutput: TAIToolResult); static;
+  end;
+
+  /// <summary>
+  ///   Turns that cannot be given to an agent.
+  /// </summary>
+  EMCPAgentMessagesError = class(Exception);
+
+  /// <summary>
+  ///   Gives an agent the resources and the prompts that the application, or its user, has chosen.
+  /// </summary>
+  TMCPAgentMessages = class
+  public
+    /// <summary>
+    ///   Puts ATurns in AAgent, for the next Execute: the last turn in its Inputs, in the place of what is there, and the others
+    ///   at the end of its session. Then call Execute with an empty prompt, because a prompt goes before the Inputs.
+    /// </summary>
+    /// <param name="AAgent">
+    ///   Not running. Its Inputs are sent again by every Execute, so clear them after the first one. If that fails, delete from
+    ///   the session what was added.
+    /// </param>
+    /// <param name="ATurns">
+    ///   Those of TMCPModelMessages.Conversation, with the text of the user in them.
+    /// </param>
+    /// <exception cref="EMCPAgentMessagesError">
+    ///   There are no turns, or the last one is of the model, as with a prompt that ends so and no text of the user. Nothing has
+    ///   been added.
+    /// </exception>
+    class procedure Add(AAgent: TAICustomAgent; const ATurns: TArray<TMCPModelTurn>); static;
   end;
 
   /// <summary>
@@ -215,11 +244,11 @@ uses
 
 const
   SNameInUseFmt = 'The agent already has a tool named "%s" (MCP tool "%s"): is the prefix used by another server?';
-  SNotGivenFmt = '(a content of type %s, about %d bytes, that you cannot be given)';
-  SUnknownType = 'unknown';
   SResourceLinkFmt = 'Resource link: %s <%s>';
   SNoContent = '(the tool has answered without any content)';
   SFailedWithoutText = 'The tool has failed without saying why';
+  SNoTurns = 'There is nothing to say to the model';
+  SLastTurnOfModel = 'The last turn is of the model: the user has to say something after it';
 
 type
   /// <summary>
@@ -242,12 +271,11 @@ end;
 
 procedure AddBinary(AOutput: TAIToolResult; const ABase64, AMimeType: string; ATakesImages: Boolean);
 begin
-  // The types that every provider with images takes
-  if ATakesImages and MatchText(AMimeType, ['image/png', 'image/jpeg', 'image/webp']) then
+  if ATakesImages and TMCPModelPart.IsImageType(AMimeType) then
     AOutput.AddStream(TBytesStream.Create(TNetEncoding.Base64.DecodeStringToBytes(ABase64)), True,
       TAIContentKind.Image).MimeType := AMimeType.ToLower
   else
-    AOutput.AddText(Format(SNotGivenFmt, [IfThen(AMimeType <> '', AMimeType, SUnknownType), Int64(Length(ABase64)) * 3 div 4]));
+    AOutput.AddText(TMCPModelPart.NotGiven(AMimeType, Int64(Length(ABase64)) * 3 div 4));
 end;
 
 { TAgentTool }
@@ -373,6 +401,47 @@ begin
 
   if AOutput.IsEmpty then
     AOutput.AddText(SNoContent);
+end;
+
+{ TMCPAgentMessages }
+
+class procedure TMCPAgentMessages.Add(AAgent: TAICustomAgent; const ATurns: TArray<TMCPModelTurn>);
+
+  procedure AddParts(AContents: TAIContents; const AParts: TArray<TMCPModelPart>);
+  var
+    LPart: TMCPModelPart;
+  begin
+    for LPart in AParts do
+      if LPart.IsImage then
+        AContents.AddStream(TBytesStream.Create(LPart.Data), True, TAIContentKind.Image).MimeType := LPart.MimeType
+      else
+        AContents.AddText(LPart.Text);
+  end;
+
+var
+  LIndex: Integer;
+  LMessage: TAIMessage;
+begin
+  if ATurns = nil then
+    raise EMCPAgentMessagesError.Create(SNoTurns);
+  if ATurns[High(ATurns)].FromModel then
+    raise EMCPAgentMessagesError.Create(SLastTurnOfModel);
+
+  // A new agent has none until its first Execute
+  if not Assigned(AAgent.Session) then
+    AAgent.NewSession;
+  for LIndex := 0 to High(ATurns) - 1 do
+  begin
+    LMessage := TAIMessage.Create;
+    AAgent.Session.Messages.Add(LMessage);
+    if ATurns[LIndex].FromModel then
+      LMessage.Role := TAIMessageRole.Assistant
+    else
+      LMessage.Role := TAIMessageRole.User;
+    AddParts(LMessage.Contents, ATurns[LIndex].Parts);
+  end;
+  AAgent.Inputs.Clear;
+  AddParts(AAgent.Inputs, ATurns[High(ATurns)].Parts);
 end;
 
 { TMCPToolBridge.TCanceller }

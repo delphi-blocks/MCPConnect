@@ -126,6 +126,7 @@
         <DCCReference Include="..\..\Source\MCPConnect.Client.Auth.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.Auth.Loopback.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.Auth.Store.pas"/>
+        <DCCReference Include="..\..\Source\MCPConnect.Client.ModelMessages.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.ModelTools.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.ResultCheck.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.Transport.HTTP.pas"/>

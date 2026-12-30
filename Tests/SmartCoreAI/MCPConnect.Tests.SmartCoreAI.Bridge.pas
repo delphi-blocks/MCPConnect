@@ -28,6 +28,7 @@ uses
   JRPC.Client,
 
   MCPConnect.Client,
+  MCPConnect.Client.ModelMessages,
   MCPConnect.Client.ModelTools,
   MCPConnect.MCP.Types.Tool,
   MCPConnect.MCP.Types.Tools,
@@ -209,6 +210,35 @@ type
     procedure TestCallAfterACancel;
     [Test]
     procedure TestCancelOfAnotherAgent;
+  end;
+
+  [TestFixture]
+  TMCPAgentMessagesTest = class(TBridgeTestBase)
+  private
+    /// <summary>
+    ///   A turn of the user, or of the model, that says AText.
+    /// </summary>
+    function Turn(const AText: string; AFromModel: Boolean = False): TMCPModelTurn;
+
+    /// <summary>
+    ///   The messages of the session, "role:text", with a semicolon between them.
+    /// </summary>
+    function Messages: string;
+  public
+    [Test]
+    procedure TestOneTurn;
+    [Test]
+    procedure TestTurnsBeforeTheLast;
+    [Test]
+    procedure TestInTheMiddleOfASession;
+    [Test]
+    procedure TestInputsAreReplaced;
+    [Test]
+    procedure TestImage;
+    [Test]
+    procedure TestNoTurns;
+    [Test]
+    procedure TestLastTurnOfTheModel;
   end;
 
 implementation
@@ -825,8 +855,108 @@ begin
   end;
 end;
 
+{ TMCPAgentMessagesTest }
+
+function TMCPAgentMessagesTest.Turn(const AText: string; AFromModel: Boolean): TMCPModelTurn;
+begin
+  Result := Default(TMCPModelTurn);
+  Result.FromModel := AFromModel;
+  Result.Add(TMCPModelPart.Create(AText));
+end;
+
+function TMCPAgentMessagesTest.Messages: string;
+var
+  LMessage: TAIMessage;
+begin
+  Result := '';
+  if not Assigned(FAgent.Session) then
+    Exit;
+  for LMessage in FAgent.Session.Messages do
+  begin
+    if Result <> '' then
+      Result := Result + ';';
+    case LMessage.Role of
+      TAIMessageRole.User: Result := Result + 'user:';
+      TAIMessageRole.Assistant: Result := Result + 'assistant:';
+    else
+      Result := Result + 'other:';
+    end;
+    Result := Result + LMessage.GetText;
+  end;
+end;
+
+procedure TMCPAgentMessagesTest.TestOneTurn;
+begin
+  AddOwn(FAgent.Tools);
+  TMCPAgentMessages.Add(FAgent, [Turn('own {}')]);
+  Assert.AreEqual('', Messages);
+  FAgent.Execute('');
+  // The model has done what the turn says
+  Assert.AreEqual('user:own {};assistant:;other:own;assistant:done', Messages);
+end;
+
+procedure TMCPAgentMessagesTest.TestTurnsBeforeTheLast;
+begin
+  AddOwn(FAgent.Tools);
+  TMCPAgentMessages.Add(FAgent, [Turn('Look'), Turn('Sure', True), Turn('own {}')]);
+  FAgent.Execute('');
+  Assert.AreEqual('user:Look;assistant:Sure;user:own {};assistant:;other:own;assistant:done', Messages);
+end;
+
+procedure TMCPAgentMessagesTest.TestInTheMiddleOfASession;
+begin
+  AddOwn(FAgent.Tools);
+  FAgent.Execute('own {}');
+  TMCPAgentMessages.Add(FAgent, [Turn('Look'), Turn('Sure', True), Turn('Go')]);
+  Assert.AreEqual('user:own {};assistant:;other:own;assistant:done;user:Look;assistant:Sure', Messages);
+end;
+
+procedure TMCPAgentMessagesTest.TestInputsAreReplaced;
+begin
+  FAgent.Inputs.AddText('old');
+  TMCPAgentMessages.Add(FAgent, [Turn('new')]);
+  Assert.AreEqual(1, FAgent.Inputs.Count);
+  Assert.AreEqual('new', FAgent.Inputs[0].Text);
+end;
+
+procedure TMCPAgentMessagesTest.TestImage;
+var
+  LTurn: TMCPModelTurn;
+begin
+  LTurn := Turn('Look');
+  LTurn.Add(TMCPModelPart.Binary('IMAGE/PNG', 'AQID'));
+  TMCPAgentMessages.Add(FAgent, [LTurn, Turn('Sure', True), LTurn]);
+  Assert.AreEqual(2, FAgent.Inputs.Count);
+  Assert.AreEqual(TAIContentKind.Image, FAgent.Inputs[1].Kind);
+  Assert.AreEqual('image/png', FAgent.Inputs[1].MimeType);
+  Assert.AreEqual<Int64>(3, FAgent.Inputs[1].Stream.Size);
+  Assert.AreEqual(TAIContentKind.Image, FAgent.Session.Messages[0].Contents[1].Kind);
+end;
+
+procedure TMCPAgentMessagesTest.TestNoTurns;
+begin
+  Assert.WillRaise(
+    procedure
+    begin
+      TMCPAgentMessages.Add(FAgent, []);
+    end, EMCPAgentMessagesError);
+end;
+
+procedure TMCPAgentMessagesTest.TestLastTurnOfTheModel;
+begin
+  FAgent.Inputs.AddText('old');
+  Assert.WillRaise(
+    procedure
+    begin
+      TMCPAgentMessages.Add(FAgent, [Turn('Look'), Turn('Sure', True)]);
+    end, EMCPAgentMessagesError);
+  Assert.AreEqual('', Messages);
+  Assert.AreEqual('old', FAgent.Inputs[0].Text);
+end;
+
 initialization
   TDUnitX.RegisterTestFixture(TMCPMapContentsTest);
   TDUnitX.RegisterTestFixture(TMCPToolBridgeTest);
+  TDUnitX.RegisterTestFixture(TMCPAgentMessagesTest);
 
 end.

@@ -132,6 +132,7 @@
         <DelphiCompile Include="$(MainSource)">
             <MainSource>MainSource</MainSource>
         </DelphiCompile>
+        <DCCReference Include="..\..\Source\MCPConnect.Client.ModelMessages.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.Client.ModelTools.pas"/>
         <DCCReference Include="..\..\Source\MCPConnect.SmartCoreAI.Bridge.pas"/>
         <DCCReference Include="MCPConnect.Tests.SmartCoreAI.Fakes.pas"/>

@@ -67,6 +67,7 @@ contains
   MCPConnect.Client.Auth in '..\..\Source\MCPConnect.Client.Auth.pas',
   MCPConnect.Client.Auth.Loopback in '..\..\Source\MCPConnect.Client.Auth.Loopback.pas',
   MCPConnect.Client.Auth.Store in '..\..\Source\MCPConnect.Client.Auth.Store.pas',
+  MCPConnect.Client.ModelMessages in '..\..\Source\MCPConnect.Client.ModelMessages.pas',
   MCPConnect.Client.ModelTools in '..\..\Source\MCPConnect.Client.ModelTools.pas',
   MCPConnect.Client.ResultCheck in '..\..\Source\MCPConnect.Client.ResultCheck.pas',
   MCPConnect.Client.Transport.HTTP in '..\..\Source\MCPConnect.Client.Transport.HTTP.pas',

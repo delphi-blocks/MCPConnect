@@ -59,6 +59,7 @@ uses
   MCPConnect.Client in '..\..\Source\MCPConnect.Client.pas',
   MCPConnect.Client.Transport.HTTP in '..\..\Source\MCPConnect.Client.Transport.HTTP.pas',
   MCPConnect.Client.ResultCheck in '..\..\Source\MCPConnect.Client.ResultCheck.pas',
+  MCPConnect.Client.ModelTools in '..\..\Source\MCPConnect.Client.ModelTools.pas',
   MCPConnect.Client.Auth in '..\..\Source\MCPConnect.Client.Auth.pas',
   MCPConnect.Client.Auth.Loopback in '..\..\Source\MCPConnect.Client.Auth.Loopback.pas',
   MCPConnect.Client.Auth.Store in '..\..\Source\MCPConnect.Client.Auth.Store.pas',
@@ -145,6 +146,7 @@ uses
   MCPConnect.Tests.Client.Listener in 'MCPConnect.Tests.Client.Listener.pas',
   MCPConnect.Tests.Client.Trace in 'MCPConnect.Tests.Client.Trace.pas',
   MCPConnect.Tests.Client.ResultCheck in 'MCPConnect.Tests.Client.ResultCheck.pas',
+  MCPConnect.Tests.Client.ModelTools in 'MCPConnect.Tests.Client.ModelTools.pas',
   MCPConnect.Tests.Client.UriTemplate in 'MCPConnect.Tests.Client.UriTemplate.pas';
 
 var

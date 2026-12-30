@@ -74,15 +74,18 @@ type
 
   TMCPUIApp = class
   private
-    FMeta: TJSONObject;
+    FOwner: TMetaClass;
     function GetResourceUri: NullString;
     procedure SetResourceUri(const Value: NullString);
   public
-    constructor Create(AMeta: TJSONObject);
+    /// <param name="AOwner">
+    ///   The object whose _meta is read and written. Not the _meta itself: reading AOwner from JSON puts another one in its place.
+    /// </param>
+    constructor Create(AOwner: TMetaClass);
 
     /// <summary>
     ///   URI of the UI resource to display for this tool, if any. This is converted to
-    ///   _meta.ui.resourceUri
+    ///   _meta.ui.resourceUri. Null when the tool has none, even if it has other members in _meta.ui
     /// </summary>
     property ResourceUri: NullString read GetResourceUri write SetResourceUri;
   end;
@@ -263,31 +266,36 @@ end;
 
 { TMCPUIApp }
 
-constructor TMCPUIApp.Create(AMeta: TJSONObject);
+constructor TMCPUIApp.Create(AOwner: TMetaClass);
 begin
-  FMeta := AMeta;
+  inherited Create;
+  FOwner := AOwner;
 end;
 
 function TMCPUIApp.GetResourceUri: NullString;
 var
-  LUiValue: TJSONValue;
+  LUri: TJSONValue;
 begin
-  LUiValue := FMeta.GetValue('ui');
+  Result := nil;
+  if not Assigned(FOwner.Meta) then
+    Exit;
 
-  if Assigned(LUiValue) then
-    Result := LUiValue.GetValue<string>('resourceUri');
+  // Whatever a server may have sent: "ui" may have only a "visibility", or not be an object
+  LUri := FOwner.Meta.FindValue('ui.resourceUri');
+  if IsJSONString(LUri) then
+    Result := LUri.Value;
 end;
 
 procedure TMCPUIApp.SetResourceUri(const Value: NullString);
 var
   LUiValue: TJSONValue;
 begin
-  LUiValue := FMeta.GetValue('ui');
+  LUiValue := FOwner.Meta.GetValue('ui');
 
   if not Assigned(LUiValue) then
   begin
     LUiValue := TJSONObject.Create;
-    FMeta.AddPair('ui', LUiValue);
+    FOwner.Meta.AddPair('ui', LUiValue);
   end;
 
   (LUiValue as TJSONObject).AddPair('resourceUri', Value);
@@ -296,7 +304,7 @@ end;
 constructor TMCPTool.Create;
 begin
   inherited;
-  UI := TMCPUIApp.Create(Meta);
+  UI := TMCPUIApp.Create(Self);
   MethodParams := TObjectList<TMCPToolParam>.Create(True);
   InputSchema := TJSONObject.Create;
   Annotations := TToolAnnotation.Create;

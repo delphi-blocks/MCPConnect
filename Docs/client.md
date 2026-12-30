@@ -587,6 +587,7 @@ LClient.OnRoots :=
 Rules:
 
 - **Assigning a handler declares the capability.** Every request's `_meta` carries client capabilities built from the handlers present: `elicitation.form` for `OnElicitation`, `sampling` for `OnSampling`, `roots` for `OnRoots`. A server that needs a capability you did not declare refuses with `-32021`; `TMCPClientErrors.TryRequiredCapabilities` decodes which ones. Only the *form* mode of elicitation is supported, not the URL mode.
+- **An extension is declared with `AddExtension`**, before `Connect`: `LClient.AddExtension('io.modelcontextprotocol/ui', LSettings)`. It goes in the `extensions` of the same capabilities, and the client owns the settings. It is only a declaration: what the extension asks of a client is up to the application.
 - **The client owns what a handler returns.** The request object passed in is valid only during the call.
 - A handler must return an object: `nil` raises.
 - The loop retries up to `MCP_CLIENT_MAX_ROUNDS` (10) times, then raises.

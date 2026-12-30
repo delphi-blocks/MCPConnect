@@ -172,6 +172,9 @@ type
     FTransport: TMCPHTTPTransport;
     FClient: TMCPClient;
     FURL: string;
+
+    /// <summary>The extensions in the capabilities of each request, as JSON, one per item; "none" without them.</summary>
+    function SentExtensions: TArray<string>;
   public
     [Setup] procedure Setup;
     [TearDown] procedure TearDown;
@@ -222,6 +225,8 @@ type
     procedure TestListRepeatedCursorRaises(const AKey: string);
     [Test] procedure TestReadResourceWithUnsafeNameHeader;
     [Test] procedure TestListEndlessPagingRaises;
+    [Test] procedure TestNoExtensionIsDeclaredByDefault;
+    [Test] procedure TestExtensionsAreInEveryRequest;
   end;
 
   /// <summary>
@@ -542,6 +547,59 @@ begin
   FTransport := nil;
   FServer.Active := False;
   FServer.Free;
+end;
+
+function TMCPClientTest.SentExtensions: TArray<string>;
+var
+  LSent: TArray<string>;
+  LText: string;
+  LMessage, LCaps, LExtensions: TJSONValue;
+begin
+  LSent := [];
+  FClient.OnTrace :=
+    procedure(const AEvent: TMCPTraceEvent)
+    begin
+      if (AEvent.Kind = TMCPTraceKind.Sent) and (AEvent.Text <> '') then
+        LSent := LSent + [AEvent.Text];
+    end;
+  FClient.Connect;
+  FClient.ListPrompts.Free;
+  FClient.OnTrace := nil;
+
+  Result := [];
+  for LText in LSent do
+  begin
+    LMessage := TJSONObject.ParseJSONValue(LText);
+    try
+      LCaps := (LMessage.FindValue('params._meta') as TJSONObject).GetValue(MCP_META_CLIENT_CAPABILITIES);
+      LExtensions := (LCaps as TJSONObject).GetValue('extensions');
+      if Assigned(LExtensions) then
+        Result := Result + [LExtensions.ToJSON]
+      else
+        Result := Result + ['none'];
+    finally
+      LMessage.Free;
+    end;
+  end;
+end;
+
+procedure TMCPClientTest.TestNoExtensionIsDeclaredByDefault;
+begin
+  Assert.AreEqual('none|none', string.Join('|', SentExtensions));
+end;
+
+procedure TMCPClientTest.TestExtensionsAreInEveryRequest;
+const
+  DECLARED = '{"com.example/plain":{},"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}';
+begin
+  FClient.AddExtension('com.example/plain');
+  // Declared twice: the last settings count
+  FClient.AddExtension('io.modelcontextprotocol/ui');
+  FClient.AddExtension('io.modelcontextprotocol/ui',
+    TJSONObject.Create.AddPair('mimeTypes', TJSONArray.Create.Add(MCP_APP_MIME_TYPE)));
+
+  // server/discover and prompts/list
+  Assert.AreEqual(DECLARED + '|' + DECLARED, string.Join('|', SentExtensions).Replace('\/', '/'));
 end;
 
 procedure TMCPClientTest.TestConnectDiscoversServer;

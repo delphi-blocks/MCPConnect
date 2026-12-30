@@ -110,6 +110,8 @@ type
     [Test]
     procedure TestServerAsksOnTheAnswerStream;
     [Test]
+    procedure TestExtensionsAreInInitialize;
+    [Test]
     procedure TestFreeEndsSession;
     [Test]
     procedure TestReconnectStartsANewSession;
@@ -865,6 +867,15 @@ begin
   Assert.AreEqual(1, LCalls);
   // The answer went back inside the session
   Assert.AreEqual(Format('response|%s|2025-11-25||False', [FServer.SessionId]), FServer.LastFor('response'));
+end;
+
+procedure TMCPLegacyHTTPClientTest.TestExtensionsAreInInitialize;
+begin
+  FClient := NewClient;
+  FClient.AddExtension('com.example/plain', TJSONObject.Create.AddPair('level', 'full'));
+  FClient.Connect;
+
+  Assert.Contains(FServer.InitializeParams.Replace('\/', '/'), '"extensions":{"com.example/plain":{"level":"full"}}');
 end;
 
 procedure TMCPLegacyHTTPClientTest.TestFreeEndsSession;

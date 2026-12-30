@@ -670,6 +670,7 @@ type
     FOnElicitation: TMCPElicitationHandler;
     FOnSampling: TMCPSamplingHandler;
     FOnRoots: TMCPRootsHandler;
+    FExtensions: TJSONObject;
     FTransportFactory: TFunc<IJRPCStreamingTransport>;
     FListenTimeout: Cardinal;
     FProtocol: TMCPClientProtocol;
@@ -822,6 +823,23 @@ type
     ///   Calling Connect again starts over: a legacy session in progress is ended first.
     /// </remarks>
     procedure Connect;
+
+    /// <summary>
+    ///   Declares that the application supports an MCP extension, as MCP Apps ("io.modelcontextprotocol/ui"): it goes
+    ///   among the client capabilities of every request, or of the initialize of a legacy server. A name declared
+    ///   again replaces the settings it had.
+    /// </summary>
+    /// <param name="AName">
+    ///   The identifier of the extension, with its prefix.
+    /// </param>
+    /// <param name="ASettings">
+    ///   The settings of the extension, which the client owns from now on. Nil for one with no settings.
+    /// </param>
+    /// <remarks>
+    ///   Call it before Connect: a legacy server is told only there, and it must not change while a call is running.
+    ///   The client only declares the extension: what it asks for is up to the application.
+    /// </remarks>
+    procedure AddExtension(const AName: string; ASettings: TJSONObject = nil);
 
     /// <summary>
     ///   Stops every operation of this client in progress. Each one raises EMCPClientCancelledError in
@@ -1263,6 +1281,7 @@ begin
   FProtocolVersion := MCP_LATEST_PROTOCOL_VERSION;
   FServerInfo := TImplementation.Create;
   FCapabilities := TServerCapabilities.Create;
+  FExtensions := TJSONObject.Create;
   FCallTimeout := 0;
   FListenTimeout := 10000;
   FProtocol := TMCPClientProtocol.Auto;
@@ -1338,6 +1357,7 @@ begin
   FInFlight.Free;
   FInFlightLock.Free;
   FJRPC.Free;
+  FExtensions.Free;
   FCapabilities.Free;
   FServerInfo.Free;
   inherited;
@@ -1674,6 +1694,19 @@ begin
 
   if Assigned(FOnRoots) then
     Result.AddPair('roots', TJSONObject.Create);
+
+  if FExtensions.Count > 0 then
+    Result.AddPair('extensions', FExtensions.Clone as TJSONObject);
+end;
+
+procedure TMCPClient.AddExtension(const AName: string; ASettings: TJSONObject);
+begin
+  if not Assigned(ASettings) then
+    ASettings := TJSONObject.Create;
+
+  // AddPair alone would create a duplicate key
+  FExtensions.RemovePair(AName).Free;
+  FExtensions.AddPair(AName, ASettings);
 end;
 
 function TMCPClient.Discover(AGeneration: Integer): TDiscoverResult;

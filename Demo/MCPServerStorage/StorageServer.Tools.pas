@@ -41,7 +41,7 @@ type
     function NotePut(
       [McpParam('name', 'The note name: letters, digits, dot, dash and underscore, up to 64 characters')] const AName: string;
       [McpParam('text', 'What to remember')] const AText: string;
-      [McpParam('ttl_seconds', 'Seconds before the note expires; 0 keeps it until deleted')] ATTLSeconds: Integer = 0
+      [McpParam('ttl_seconds', 'Seconds before the note expires; 0 keeps it until deleted', 'optional')] ATTLSeconds: Integer = 0
     ): TMCPResponse<string>;
 
     [McpTool('note_get', 'Read a note back, with how long it has left when it expires', 'readonly')]
@@ -89,8 +89,8 @@ type
     [McpTool('profile_set', 'Remember the caller''s display name, language and units. Kept per user')]
     function ProfileSet(
       [McpParam('display_name', 'How to address the user')] const ADisplayName: string;
-      [McpParam('language', 'Preferred language, for instance "en" or "it"; en when omitted')] const ALanguage: string = '';
-      [McpParam('units', 'metric or imperial; metric when omitted')] const AUnits: string = ''
+      [McpParam('language', 'Preferred language, for instance "en" or "it"; en when omitted', 'optional')] const ALanguage: string = '';
+      [McpParam('units', 'metric or imperial; metric when omitted', 'optional')] const AUnits: string = ''
     ): TMCPResponse<string>;
 
     [McpTool('profile_get', 'Read back the caller''s profile', 'readonly')]

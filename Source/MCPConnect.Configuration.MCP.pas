@@ -61,6 +61,7 @@ resourcestring
   SNonAnnotatedParamsNotPermitted = 'Non-annotated params are not permitted';
   SParamHeaderNameInvalidFmt = 'Tool [%s]: [%s] is not a valid header name for parameter [%s]: a header name is a non-empty RFC 9110 token';
   SParamHeaderNameDuplicateFmt = 'Tool [%s]: parameters [%s] and [%s] both ask for header [%s]: a header name must be case-insensitively unique in one inputSchema';
+  SParamDefaultInvalidFmt = 'Tool [%s]: [%s] is not a valid default value for parameter [%s]';
   SParamHeaderTypeFmt = 'Tool [%s]: parameter [%s] is of JSON type [%s] and cannot be mirrored into a header: only integer, string and boolean can be';
   SConfigResourceNotFoundFmt = 'Resource [%s] not found';
   SStandardMethodNoParamsFmt = 'Standard method for resource [%s] cannot have parameters';
@@ -771,6 +772,12 @@ type
     ///   one into the properties of the finished input schema.
     /// </summary>
     procedure WriteParamHeaders(ATool: TMCPTool; ASchema: TJSONObject);
+
+    /// <summary>
+    ///   Writes the value of every "default=" tag into the properties of the
+    ///   finished input schema, where the invoker reads it too.
+    /// </summary>
+    procedure WriteParamDefaults(ATool: TMCPTool; ASchema: TJSONObject);
 
     /// <summary>
     ///   Writes the "x-mcp-header" annotation a parameter's "header=" tag asks
@@ -2011,6 +2018,52 @@ begin
     ATool.Annotations.OpenWorldHint := ATool.Tags.GetBoolValue('openworld');
 end;
 
+/// <summary>
+///   The text of a "default=" tag as a value of the JSON type the schema asks
+///   for, or nil when it is not one. Only a string, a number and a boolean can
+///   be written in a tag.
+/// </summary>
+function ParamDefaultToJSON(ASchema: TJSONObject; const AText: string): TJSONValue;
+var
+  LType: string;
+  LInteger: Int64;
+  LNumber: Double;
+  LEnum, LEntry: TJSONValue;
+begin
+  Result := nil;
+  LType := SchemaJSONType(ASchema);
+
+  if LType = 'string' then
+  begin
+    LEnum := ASchema.GetValue('enum');
+    if LEnum is TJSONArray then
+    begin
+      // An enum: the tag may have the Delphi name, whatever the case the
+      // schema writes it in
+      for LEntry in TJSONArray(LEnum) do
+        if SameText(LEntry.Value, AText) then
+          Exit(TJSONString.Create(LEntry.Value));
+      Exit;
+    end;
+    Result := TJSONString.Create(AText);
+  end
+  else if LType = 'integer' then
+  begin
+    if TryStrToInt64(AText, LInteger) then
+      Result := TJSONNumber.Create(LInteger);
+  end
+  else if LType = 'number' then
+  begin
+    if TryStrToFloat(AText, LNumber, TFormatSettings.Invariant) then
+      Result := TJSONNumber.Create(LNumber);
+  end
+  else if LType = 'boolean' then
+  begin
+    if SameText(AText, 'true') or SameText(AText, 'false') then
+      Result := TJSONBool.Create(SameText(AText, 'true'));
+  end;
+end;
+
 procedure TMCPToolsConfig.WriteInputSchema(ATool: TMCPTool);
 var
   LInputSchema: TJSONObject;
@@ -2042,10 +2095,11 @@ begin
         AInfo.Name := LToolParam.Name;
         // Empty keeps whatever a [JsonSchema('description=...')] wrote
         AInfo.Description := LToolParam.Description;
-        // The invoker reads every argument by name, so all of them are asked
-        // for. Skip stays as Neon set it: a pure "out" parameter (or one marked
-        // [NeonIgnore]) is not an input the client can supply
-        AInfo.Required := True;
+        // Asked for unless a tag says otherwise. Skip stays as Neon set it: a
+        // pure "out" parameter (or one marked [NeonIgnore]) is not an input the
+        // client can supply
+        AInfo.Required := not (LToolParam.Tags.GetBoolValue(MCP_TOOL_PARAM_OPTIONAL_TAG) or
+          LToolParam.Tags.Exists(MCP_TOOL_PARAM_DEFAULT_TAG));
       end);
 
     LInputSchema := TNeonSchemaGenerator.MethodParamsToSchema(ATool.Method, LSchemaConfig);
@@ -2058,6 +2112,7 @@ begin
 
   try
     WriteParamHeaders(ATool, LInputSchema);
+    WriteParamDefaults(ATool, LInputSchema);
   except
     LInputSchema.Free;
     raise;
@@ -2133,6 +2188,35 @@ begin
     end;
   finally
     LHeaders.Free;
+  end;
+end;
+
+procedure TMCPToolsConfig.WriteParamDefaults(ATool: TMCPTool; ASchema: TJSONObject);
+var
+  LProps, LParamSchema: TJSONObject;
+  LParam: TMCPToolParam;
+  LText: string;
+  LDefault: TJSONValue;
+begin
+  LProps := ASchema.GetValue('properties') as TJSONObject;
+
+  for LParam in ATool.MethodParams do
+  begin
+    if not LParam.Tags.Exists(MCP_TOOL_PARAM_DEFAULT_TAG) then
+      Continue;
+
+    LParamSchema := LProps.GetValue(LParam.Name) as TJSONObject;
+    if not Assigned(LParamSchema) then
+      Continue;
+
+    LText := LParam.Tags.GetValueAs<string>(MCP_TOOL_PARAM_DEFAULT_TAG);
+    LDefault := ParamDefaultToJSON(LParamSchema, LText);
+    if not Assigned(LDefault) then
+      raise EMCPException.CreateFmt(SParamDefaultInvalidFmt, [ATool.Name, LText, LParam.Name]);
+
+    // One that a [JsonSchema('default=...')] wrote
+    LParamSchema.RemovePair('default').Free;
+    LParamSchema.AddPair('default', LDefault);
   end;
 end;
 
@@ -2467,7 +2551,7 @@ function TMCPResourcesConfig.GetTemplate(const AUri: string): TMCPResourceTempla
 begin
   Result := nil;
   for var pair in TemplateRegistry do
-    if TMCPUriTemplate.Match(pair.Key, AUri, nil) then
+    if not pair.Value.Disabled and TMCPUriTemplate.Match(pair.Key, AUri, nil) then
       Exit(pair.Value);
 end;
 

@@ -145,7 +145,7 @@ type
     [McpTool('tool', 'The tool ran and failed: a result with isError, whose text is for the model to read', 'readonly')]
     function Tool: TCallToolResult;
 
-    [McpTool('exception', 'The tool raised an exception: error -32603, with its class and message', 'readonly')]
+    [McpTool('exception', 'The tool raised an exception: a result with isError, whose text is the message of the exception', 'readonly')]
     function Unexpected: string;
 
     [McpTool('exit', 'The server stops at once, without answering. You have to start it again', 'destructive')]

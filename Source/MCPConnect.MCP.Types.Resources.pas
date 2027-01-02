@@ -43,7 +43,7 @@ type
     /// <summary>Registration-time grouping, from the "category=" tag.</summary>
     [NeonIgnore] Category: string;
 
-    /// <summary>Kept out of the listings, from the "disabled" tag.</summary>
+    /// <summary>Not listed and not found when read, from the "disabled" tag.</summary>
     [NeonIgnore] Disabled: Boolean;
 
     /// <summary>Scopes the caller's token must all carry (see [McpRequiredScope]).</summary>

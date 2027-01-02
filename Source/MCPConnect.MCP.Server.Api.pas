@@ -614,10 +614,11 @@ var
   LTool: TMCPTool;
   LToolObj: TObject;
   LStopwatch: TStopwatch;
+  LMessage: string;
 begin
   LStopwatch := TStopwatch.StartNew;
   try
-    if not MCPConfig.Tools.Registry.TryGetValue(AParams.Name, LTool) then
+    if not MCPConfig.Tools.Registry.TryGetValue(AParams.Name, LTool) or LTool.Disabled then
       raise EJRPCInvalidParamsError.CreateFmt(SMCPToolNotFound, [AParams.Name]);
 
     CheckAccess(TMCPAuthItem.FromTool(LTool), SMCPToolNotFound, AParams.Name);
@@ -644,7 +645,17 @@ begin
             if (E is EJRPCException) and not (E is EJRPCRemoteError) and not (E is EJRPCClientError) then
               raise;
 
-            raise EJRPCException.CreateFmt(SMCPToolCallError, [E.ClassName, E.Message]);
+            Logger.LogError(E, Format(SMCPToolCallErrorLogFmt, [AParams.Name, E.ClassName, E.Message]));
+
+            // The message is for the model, which may correct the call and try
+            // again. That of an access violation and the like tells it nothing,
+            // and has addresses of the process in it
+            if (E is EExternal) and not TJRPCError.ExposeExceptionDetails then
+              LMessage := SJRPCUnexpectedError
+            else
+              LMessage := E.Message;
+
+            raise EMCPToolCallError.Create(LMessage);
           end;
         end;
       finally
@@ -780,6 +791,10 @@ begin
     // Try to match the exact resource uri
     LRes := MCPConfig.Resources.GetResource(AParams.Uri);
 
+    // A disabled one is not there, and no template answers in its place
+    if Assigned(LRes) and LRes.Disabled then
+      raise EJRPCInvalidParamsError.CreateFmt(SMCPResourceNotFound, [AParams.Uri]);
+
     // If no resource is found the try to match with templates
     if not Assigned(LRes) then
     begin
@@ -909,7 +924,7 @@ var
 begin
   LStopwatch := TStopwatch.StartNew;
   try
-    if not MCPConfig.Prompts.Registry.TryGetValue(AParams.Name, LPrompt) then
+    if not MCPConfig.Prompts.Registry.TryGetValue(AParams.Name, LPrompt) or LPrompt.Disabled then
       raise EJRPCInvalidParamsError.CreateFmt(SMCPPromptNotFound, [AParams.Name]);
 
     CheckAccess(TMCPAuthItem.FromPrompt(LPrompt), SMCPPromptNotFound, AParams.Name);
@@ -968,7 +983,7 @@ begin
     case AParams.Ref.Kind of
       TMCPCompletionRefKind.Prompt:
       begin
-        if not MCPConfig.Prompts.Registry.TryGetValue(LTarget, LPrompt) then
+        if not MCPConfig.Prompts.Registry.TryGetValue(LTarget, LPrompt) or LPrompt.Disabled then
           raise EJRPCInvalidParamsError.CreateFmt(SMCPPromptNotFound, [LTarget]);
 
         CheckAccess(TMCPAuthItem.FromPrompt(LPrompt), SMCPPromptNotFound, LTarget);
@@ -977,9 +992,9 @@ begin
       TMCPCompletionRefKind.ResourceTemplate:
       begin
         // The target names a uri template or, less often, a plain resource uri
-        if MCPConfig.Resources.TemplateRegistry.TryGetValue(LTarget, LTpl) then
+        if MCPConfig.Resources.TemplateRegistry.TryGetValue(LTarget, LTpl) and not LTpl.Disabled then
           CheckAccess(TMCPAuthItem.FromTemplate(LTpl), SMCPResourceNotFound, LTarget)
-        else if MCPConfig.Resources.Registry.TryGetValue(LTarget, LRes) then
+        else if MCPConfig.Resources.Registry.TryGetValue(LTarget, LRes) and not LRes.Disabled then
           CheckAccess(TMCPAuthItem.FromResource(LRes), SMCPResourceNotFound, LTarget)
         else
           raise EJRPCInvalidParamsError.CreateFmt(SMCPResourceNotFound, [LTarget]);
@@ -1205,12 +1220,12 @@ begin
     for LUri in AUris do
       if MCPConfig.Resources.Registry.TryGetValue(LUri, LRes) then
       begin
-        if LGuard.IsAllowed(TMCPAuthItem.FromResource(LRes)) then
+        if not LRes.Disabled and LGuard.IsAllowed(TMCPAuthItem.FromResource(LRes)) then
           Result := Result + [LUri];
       end
       else if MCPConfig.Resources.TemplateRegistry.TryGetValue(LUri, LTpl) then
       begin
-        if LGuard.IsAllowed(TMCPAuthItem.FromTemplate(LTpl)) then
+        if not LTpl.Disabled and LGuard.IsAllowed(TMCPAuthItem.FromTemplate(LTpl)) then
           Result := Result + [LUri];
       end;
   finally
@@ -1221,10 +1236,24 @@ end;
 { TMCPToolsApi }
 
 function TMCPToolsApi.CallTool(AParams: TCallToolRequestParams): TBaseResult;
+var
+  LFailure: TCallToolResult;
 begin
   RPCContext.AddContent(AParams);
 
-  Result := TCallToolChain.Run<ICallToolMiddleware>(RPCContext, DoCallTool, AParams);
+  // Made a result only here, so that the middleware see the exception
+  try
+    Result := TCallToolChain.Run<ICallToolMiddleware>(RPCContext, DoCallTool, AParams);
+  except
+    on E: EMCPToolCallError do
+    begin
+      LFailure := TCallToolResult.Create;
+      LFailure.Content.AddText(E.Message);
+      LFailure.IsError := True;
+      Result := LFailure;
+    end;
+  end;
+
   RequireInputCapabilities(Result);
   Identify(Result);
 end;

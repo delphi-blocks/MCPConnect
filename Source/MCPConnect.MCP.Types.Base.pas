@@ -112,7 +112,8 @@ resourcestring
   SMCPToolNotFound = 'Tool [%s] not found';
   SMCPResourceNotFound = 'Resource [%s] not found';
   SMCPPromptNotFound = 'Prompt [%s] not found';
-  SMCPToolCallError = 'Tool call Error class: "%s" - message: "%s"';
+  SMCPToolCallErrorLogFmt = 'Tool [%s] raised %s: %s';
+  SMCPMissingArgumentsFmt = 'Missing required arguments: %s';
   SMCPCursorInvalid = 'The cursor is not one this server issued for [%s]';
   SMCPCursorUnpaged = 'This server does not page [%s], so it issues no cursor';
 

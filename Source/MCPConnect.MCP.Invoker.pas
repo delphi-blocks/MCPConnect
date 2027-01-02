@@ -54,6 +54,13 @@ type
     ///   nil = Neon's default configuration.
     /// </summary>
     function GetArgumentsNeonConfig: INeonConfiguration; virtual;
+
+    /// <summary>
+    ///   The value of an argument the client did not send, or nil when there
+    ///   is none and the method gets the zero value of the type. The caller
+    ///   does not own it.
+    /// </summary>
+    function GetDefaultArgument(const AName: string): TJSONValue; virtual;
     function ArgumentsToRttiParams(AArguments: TJSONObject; const AParams: TArray<TRttiParameter>): TArray<TValue>;
 
     constructor Create(AInstance: TObject);
@@ -64,6 +71,13 @@ type
     FTool: TMCPTool;
     function GetParamName(AParam: TRttiParameter): string; override;
     function GetArgumentsNeonConfig: INeonConfiguration; override;
+    function GetDefaultArgument(const AName: string): TJSONValue; override;
+
+    /// <summary>
+    ///   Raises when an argument in the "required" list of the schema is not
+    ///   there. All the missing ones are named, so that one retry is enough.
+    /// </summary>
+    procedure CheckRequiredArguments(AArguments: TJSONObject);
     procedure ResultToTool(const AToolResult: TValue; AResult: TCallToolResult);
 
     /// <summary>
@@ -178,6 +192,11 @@ begin
   Result := nil;
 end;
 
+function TMCPInvoker.GetDefaultArgument(const AName: string): TJSONValue;
+begin
+  Result := nil;
+end;
+
 function TMCPInvoker.ArgumentsToRttiParams(AArguments: TJSONObject; const AParams: TArray<TRttiParameter>): TArray<TValue>;
 var
   LNeonConfig: INeonConfiguration;
@@ -186,7 +205,11 @@ var
   begin
     if not Assigned(AValue) then
     begin
-      Result := CreateNewValue(AParam.ParamType);
+      // The kinds CreateNewValue knows nothing about, and raises for
+      if AParam.ParamType.TypeKind in [tkEnumeration, tkSet, tkArray, tkDynArray, tkMRecord] then
+        TValue.Make(nil, AParam.ParamType.Handle, Result)
+      else
+        Result := CreateNewValue(AParam.ParamType);
       Exit;
     end;
 
@@ -217,7 +240,7 @@ var
 
 var
   LParam: TRttiParameter;
-  LParamJSON: TJSONValue;
+  LParamJSON, LDefault: TJSONValue;
 begin
   Result := [];
   LNeonConfig := GetArgumentsNeonConfig;
@@ -225,6 +248,15 @@ begin
   for LParam in AParams do
   begin
     LParamJSON := AArguments.GetValue(GetParamName(LParam));
+
+    // A null is how some clients leave an argument out
+    if not Assigned(LParamJSON) or (LParamJSON is TJSONNull) then
+    begin
+      LDefault := GetDefaultArgument(GetParamName(LParam));
+      if Assigned(LDefault) then
+        LParamJSON := LDefault;
+    end;
+
     Result := Result + [CastJSONValue(LParam, LParamJSON)];
   end;
 end;
@@ -255,6 +287,50 @@ function TMCPToolInvoker.GetArgumentsNeonConfig: INeonConfiguration;
 begin
   // Same configuration TMCPToolsConfig uses to write the tool's inputSchema
   Result := FConfig.Tools.NeonConfig;
+end;
+
+function TMCPToolInvoker.GetDefaultArgument(const AName: string): TJSONValue;
+var
+  LProps, LParam: TJSONValue;
+begin
+  // Read from the schema the client was given, which the application may have
+  // written itself
+  Result := nil;
+  if not Assigned(FTool.InputSchema) then
+    Exit;
+
+  LProps := FTool.InputSchema.GetValue('properties');
+  if not (LProps is TJSONObject) then
+    Exit;
+
+  LParam := TJSONObject(LProps).GetValue(AName);
+  if LParam is TJSONObject then
+    Result := TJSONObject(LParam).GetValue('default');
+end;
+
+procedure TMCPToolInvoker.CheckRequiredArguments(AArguments: TJSONObject);
+var
+  LRequired, LName: TJSONValue;
+  LMissing: string;
+begin
+  if not Assigned(FTool.InputSchema) then
+    Exit;
+
+  LRequired := FTool.InputSchema.GetValue('required');
+  if not (LRequired is TJSONArray) then
+    Exit;
+
+  LMissing := '';
+  for LName in TJSONArray(LRequired) do
+    if not Assigned(AArguments.GetValue(LName.Value)) then
+    begin
+      if LMissing <> '' then
+        LMissing := LMissing + ', ';
+      LMissing := LMissing + LName.Value;
+    end;
+
+  if LMissing <> '' then
+    raise EMCPException.CreateFmt(SMCPMissingArgumentsFmt, [LMissing]);
 end;
 
 function TMCPToolInvoker.GetParamName(AParam: TRttiParameter): string;
@@ -395,6 +471,7 @@ var
   LStopwatch: TStopwatch;
 begin
   LStopwatch := TStopwatch.StartNew;
+  CheckRequiredArguments(AParams.Arguments);
   LArgs := ArgumentsToRttiParams(AParams.Arguments, FTool.Method.GetParameters);
   FGC.Add(LArgs);
   Logger.LogDebug('[PERF] Tool [%s] ArgumentsToRttiParams: %d ms', [FTool.Name, LStopwatch.ElapsedMilliseconds]);
@@ -574,7 +651,7 @@ begin
     tkRecord, tkMRecord,
     tkArray, tkDynArray:
     begin
-      LResult := TNeon.ValueToJSONString(AMethodResult, TNeonConfiguration.Default);
+      LResult := TNeon.ValueToJSONString(AMethodResult, FConfig.Tools.NeonConfig);
       if LEncoding = TMimeEncoding.Plain then
       begin
         LResText := TTextResourceContents.Create();
@@ -784,7 +861,7 @@ begin
     tkRecord, tkMRecord,
     tkArray, tkDynArray:
     begin
-      LResult := TNeon.ValueToJSONString(AMethodResult, TNeonConfiguration.Default);
+      LResult := TNeon.ValueToJSONString(AMethodResult, FConfig.Tools.NeonConfig);
       if LEncoding = TMimeEncoding.Plain then
       begin
         LResText := TTextResourceContents.Create();
@@ -912,7 +989,7 @@ begin
     begin
       // Check if the tool is configured to return an embedded resource
       //  { TODO -opaolo -c : Change the Neon configuration!!! 14/11/2025 10:25:55 }
-      var LResult := TNeon.ValueToJSONString(APromptResult, TNeonConfiguration.Default);
+      var LResult := TNeon.ValueToJSONString(APromptResult, FConfig.Tools.NeonConfig);
       var LMCPPrompt := TRttiUtils.FindAttribute<MCPToolAttribute>(FPrompt.Method);
       if Assigned(LMCPPrompt) and (LMCPPrompt.Tags.Exists('embedded')) then
         AResult.Messages.AddBlob(TRole.User, TMime.Json, LResult)
@@ -931,7 +1008,7 @@ begin
       end
       else
       begin
-        LBlob := TNeon.ValueToJSONString(APromptResult, TNeonConfiguration.Default);
+        LBlob := TNeon.ValueToJSONString(APromptResult, FConfig.Tools.NeonConfig);
         LMime := TMime.Json;
       end;
       AResult.Messages.AddBlob(TRole.User, LMime, LBlob);

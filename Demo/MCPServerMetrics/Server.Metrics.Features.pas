@@ -63,15 +63,15 @@ type
     [McpTool('instrument',
       'Every series of one instrument, with its kind, unit and description')]
     function InstrumentReport(
-      [McpParam('meter', 'Meter name, e.g. mcp.server (empty for the default meter)')]
+      [McpParam('meter', 'Meter name, e.g. mcp.server (empty for the default meter)', 'optional')]
       const AMeter: string = '';
-      [McpParam('name', 'Instrument name, e.g. request.count')]
+      [McpParam('name', 'Instrument name, e.g. request.count', 'default=request.count')]
       const AName: string = 'request.count'): string;
 
     [McpTool('slowest',
       'The slowest histograms by average: latency, order value, argument and batch sizes')]
     function Slowest(
-      [McpParam('top_n', 'How many series to list')]
+      [McpParam('top_n', 'How many series to list', 'default=10')]
       ATopN: Integer = 10): string;
 
     [McpTool('exporters',
@@ -85,15 +85,15 @@ type
     [McpTool('simulate_workload',
       'Records a burst of realistic application metrics: counters split by labels, a value histogram and gauges')]
     function SimulateWorkload(
-      [McpParam('operations', 'How many simulated operations to record')]
+      [McpParam('operations', 'How many simulated operations to record', 'default=50')]
       AOperations: Integer = 50;
-      [McpParam('regions', 'Comma separated regions to spread the workload over')]
+      [McpParam('regions', 'Comma separated regions to spread the workload over', 'default="eu,us,apac"')]
       const ARegions: string = 'eu,us,apac'): string;
 
     [McpTool('simulate_errors',
       'Records simulated error counters, split by kind (timeout, validation, upstream)')]
     function SimulateErrors(
-      [McpParam('operations', 'How many errors to record')]
+      [McpParam('operations', 'How many errors to record', 'default=10')]
       AOperations: Integer = 10): string;
 
     [McpTool('reset',

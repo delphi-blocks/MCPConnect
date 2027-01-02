@@ -550,8 +550,8 @@ var
       Exit;
 
     // An unknown tool has no schema to read the annotations from, and is
-    // answered as invalid params further in
-    if not LConfig.Tools.Registry.TryGetValue(JsonStr(LParams, 'name'), LTool) then
+    // answered as invalid params further in. So is a disabled one
+    if not LConfig.Tools.Registry.TryGetValue(JsonStr(LParams, 'name'), LTool) or LTool.Disabled then
       Exit;
 
     LMap := TDictionary<string, TArray<string>>.Create;

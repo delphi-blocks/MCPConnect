@@ -301,6 +301,13 @@ type
   end;
 
   /// <summary>
+  ///   A tool that failed: what TMCPToolsApi makes of an exception of the tool
+  ///   that is not a JSON-RPC error. The middleware around the call see it, and
+  ///   the client gets its message in a result with isError.
+  /// </summary>
+  EMCPToolCallError = class(EJRPCException);
+
+  /// <summary>
   ///   Raised when processing a request requires a client capability the client
   ///   did not declare in its per-request capabilities.
   /// </summary>

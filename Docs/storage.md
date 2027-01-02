@@ -146,7 +146,7 @@ type
     [McpTool('set_daily_goal', 'Remembers how many tasks the user wants to complete each day')]
     function SetDailyGoal(
       [McpParam('goal', 'Tasks to complete each day')] AGoal: Integer;
-      [McpParam('focus', 'Optional area to focus on')] const AFocus: string = ''
+      [McpParam('focus', 'Optional area to focus on', 'optional')] const AFocus: string = ''
     ): string;
 
     [McpTool('get_daily_goal', 'Reads back the daily goal, 0 when none was set', 'readonly')]

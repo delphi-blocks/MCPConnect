@@ -323,6 +323,8 @@ end;
 
 Exceptions raised anywhere in the chain, or by the tool itself, propagate outwards through every middleware that wrapped the call — which is what makes a centralized error-handling middleware possible.
 
+A tool that raises anything but an `EJRPCException` reaches the middleware as an `EMCPToolCallError` (`MCPConnect.MCP.Types.Errors`). Only after the whole chain is it turned into a result with `isError: true`, which is what the client gets.
+
 ## Calling `Next` More Than Once
 
 `Next` may be called several times, and every call walks **the same tail of the chain**: all the middleware below you, plus the real handler, run again from the beginning of that tail. This is what makes a retry, a fallback, or a "try, inspect, try again with different arguments" possible without any extra machinery.

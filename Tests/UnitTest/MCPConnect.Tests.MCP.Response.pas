@@ -919,8 +919,9 @@ end;
 procedure TMCPResponseToolTest.TestANilResultIsRefused;
 begin
   // A method that boxes nil gets a clear error instead of a nil response
-  Assert.IsTrue(Call('boxed_nil').Contains('"error"'),
-    'A nil result must not become a nil response');
+  var LContent := Call('boxed_nil');
+  Assert.Contains(LContent, '"isError":true');
+  Assert.AreEqual(SMCPResponseNilResult, FirstTextOf(LContent));
 end;
 
 { TMCPResponseFeatureTest }

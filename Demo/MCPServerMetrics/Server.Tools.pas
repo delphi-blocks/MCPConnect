@@ -87,7 +87,7 @@ type
     [McpTool('add_task', 'Add a new task to the todo list', 'webmcp')]
     function AddTask(
       [McpParam('title', 'Title of the task')] const ATitle: string;
-      [McpParam('description', 'Optional description of the task')] const ADescription: string = ''
+      [McpParam('description', 'Optional description of the task', 'optional')] const ADescription: string = ''
     ): string;
 
     [McpTool('list_tasks', 'List all tasks in the todo list', 'webmcp')]
@@ -110,7 +110,7 @@ type
     /// </summary>
     [McpTool('summarize_tasks', 'Summarize the todo list, using the model the client offers', 'readonly')]
     function SummarizeTasks(
-      [McpParam('style', 'How the summary should read')] const AStyle: string = 'three short bullet points'
+      [McpParam('style', 'How the summary should read', 'default=three short bullet points')] const AStyle: string = 'three short bullet points'
     ): TMCPResponse<string>;
 
     /// <summary>

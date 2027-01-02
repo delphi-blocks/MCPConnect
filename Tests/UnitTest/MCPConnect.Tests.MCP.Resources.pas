@@ -125,11 +125,27 @@ type
     function Wrong([McpParam('other', 'Not there')] const AOther: string): string;
   end;
 
+  TResourceRow = record
+    FirstName: string;
+  end;
+
   /// <summary>
   ///   Methods that build the contents themselves, one or a list.
   /// </summary>
   TContentsService = class
   public
+    [McpResource('row', 'res://row', 'application/json')]
+    function Row: TResourceRow;
+
+    [McpTemplate('row_of', 'row://{id}', 'application/json')]
+    function RowOf([McpParam('id', '')] const AId: string): TResourceRow;
+
+    [McpResource('off', 'res://off', 'text/plain', '', 'disabled')]
+    function Off: string;
+
+    [McpTemplate('off_of', 'off://{id}', 'text/plain', '', 'disabled')]
+    function OffOf([McpParam('id', '')] const AId: string): string;
+
     [McpResource('one', 'res://one', 'application/json')]
     function One: TTextResourceContents;
 
@@ -183,6 +199,8 @@ type
     [TestCase('Parameter it does not have', 'note://work/7?other=1')]
     [TestCase('One part more', 'note://work/7/8')]
     [TestCase('One part less', 'note://work')]
+    [TestCase('Disabled resource', 'res://off')]
+    [TestCase('Disabled template', 'off://1')]
     procedure TestNotOfTheTemplate(const AUri: string);
 
     [Test]
@@ -202,6 +220,12 @@ type
     [TestCase('Template, one blob', 'blob://7|my://1 image/x-mine blob:AAEC', '|')]
     [TestCase('Template, a list', 'list://7|my://1 text/x-mine first;my://2 image/x-mine blob:AAEC', '|')]
     procedure TestContentsOfTheMethodAreUsedAsTheyAre(const AUri, AExpected: string);
+
+    // The names of the members are those a tool gives to the same type
+    [Test]
+    [TestCase('Resource', 'res://row|{"firstName":"Ada"}', '|')]
+    [TestCase('Template', 'row://Bob|{"firstName":"Bob"}', '|')]
+    procedure TestObjectsAreCamelCase(const AUri, AExpected: string);
   end;
 
 implementation
@@ -261,6 +285,26 @@ begin
 end;
 
 { TContentsService }
+
+function TContentsService.Row: TResourceRow;
+begin
+  Result.FirstName := 'Ada';
+end;
+
+function TContentsService.RowOf(const AId: string): TResourceRow;
+begin
+  Result.FirstName := AId;
+end;
+
+function TContentsService.Off: string;
+begin
+  Result := 'off';
+end;
+
+function TContentsService.OffOf(const AId: string): string;
+begin
+  Result := AId;
+end;
 
 function TContentsService.One: TTextResourceContents;
 begin
@@ -625,6 +669,11 @@ var
 begin
   Assert.AreEqual(AExpected, ReadContents(AUri, LMimeType));
   Assert.AreEqual('text/plain', LMimeType);
+end;
+
+procedure TMCPTemplateReadTest.TestObjectsAreCamelCase(const AUri, AExpected: string);
+begin
+  Assert.AreEqual(AExpected, Read(AUri));
 end;
 
 procedure TMCPTemplateReadTest.TestContentsOfTheMethodAreUsedAsTheyAre(const AUri, AExpected: string);

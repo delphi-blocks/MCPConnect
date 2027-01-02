@@ -23,7 +23,10 @@ unit MCPConnect.Tests.MCP.ToolCall;
     blob (MCP blobs are base64 data); with the "structured" tag the array is
     also the structuredContent;
   * a JSON-RPC error raised by the tool is its answer and goes out as it is,
-    unless it comes from a client the tool uses.
+    unless it comes from a client the tool uses. That one, and any other
+    exception, is a result with isError;
+  * the "optional" and "default" tags of a parameter, a required argument that
+    is missing, and a disabled tool.
 }
 
 interface
@@ -67,6 +70,8 @@ type
     property BirthYear: Integer read FBirthYear write FBirthYear;
   end;
 
+  TToolCallLevel = (Low, High);
+
   TToolCallService = class
   public
     [McpTool('point_sum', 'Sum of the coordinates of a point')]
@@ -86,6 +91,26 @@ type
 
     [McpTool('raises', 'Raises the error it is asked for')]
     function Raises([McpParam('error', 'Which one')] const AError: string): string;
+
+    [McpTool('options', 'Parameters that can be left out')]
+    function Options(
+      [McpParam('name', 'Required')] const AName: string;
+      [McpParam('other', 'Required too')] AOther: Integer;
+      [McpParam('limit', 'A default', 'default=42')] ALimit: Integer;
+      [McpParam('ratio', 'A default', 'default=1.5')] ARatio: Double;
+      [McpParam('loud', 'A default', 'default=true')] ALoud: Boolean;
+      [McpParam('level', 'A default', 'default=High')] ALevel: TToolCallLevel;
+      [McpParam('list', 'A default', 'default="a,b"')] const AList: string;
+      [McpParam('text', 'Optional', 'optional')] const AText: string;
+      [McpParam('flag', 'Optional', 'optional')] AFlag: Boolean;
+      [McpParam('points', 'Optional', 'optional')] const APoints: TArray<TToolCallPoint>;
+      [McpParam('person', 'Optional', 'optional')] APerson: TToolCallPerson
+    ): string;
+
+    [McpTool('off', 'Not there', 'disabled')]
+    function Off: string;
+
+    function Bad(AValue: Integer): string;
   end;
 
   [TestFixture]
@@ -101,9 +126,11 @@ type
     function CallToolText(const AName, AArgumentsJSON: string): string;
 
     /// <summary>
-    ///   What comes out of the call when the tool raises AError: the class, the code, the message and the data.
+    ///   What comes out of the call when the tool raises AError: the class, the code, the message and the data, or
+    ///   "isError" and the text when it is a result.
     /// </summary>
     function ErrorOf(const AError: string): string;
+    function ErrorOfCall(const AName, AArgumentsJSON: string): string;
   public
     [Setup]
     procedure Setup;
@@ -132,9 +159,29 @@ type
     [Test]
     procedure TestErrorOfAnotherServer_IsNotOfThisOne;
     [Test]
-    procedure TestErrorOfAClient_IsWrapped;
+    procedure TestErrorOfAClient_IsOfTheTool;
     [Test]
-    procedure TestOtherException_IsWrapped;
+    procedure TestOtherException_IsOfTheTool;
+    [Test]
+    procedure TestAccessViolation_KeepsItsAddressesPrivate;
+
+    [Test]
+    procedure TestOptionalArguments_GetTheirDefaults;
+    [Test]
+    procedure TestOptionalArguments_NullIsTheDefault;
+    [Test]
+    procedure TestOptionalArguments_AreUsedWhenSent;
+    [Test]
+    procedure TestMissingRequiredArguments_AreAllNamed;
+    [Test]
+    procedure TestInputSchema_HasRequiredAndDefaults;
+    [Test]
+    procedure TestHandWrittenSchema_IsFollowed;
+    [Test]
+    procedure TestInvalidDefault_RaisesAtRegistration;
+
+    [Test]
+    procedure TestDisabledTool_IsNotFound;
   end;
 
 implementation
@@ -161,7 +208,28 @@ begin
     raise EJRPCRemoteError.Create(-32022, 'Unsupported version', nil);
   if AError = 'client' then
     raise EJRPCClientError.Create('No answer');
+  if AError = 'violation' then
+    raise EAccessViolation.Create('Access violation at address 0092BE47');
   raise EArgumentException.Create('Not good');
+end;
+
+function TToolCallService.Options(const AName: string; AOther, ALimit: Integer; ARatio: Double;
+  ALoud: Boolean; ALevel: TToolCallLevel; const AList, AText: string; AFlag: Boolean;
+  const APoints: TArray<TToolCallPoint>; APerson: TToolCallPerson): string;
+begin
+  Result := Format('%s %d %d %s %s %d [%s] [%s] %s %d %s', [AName, AOther, ALimit,
+    FloatToStr(ARatio, TFormatSettings.Invariant), BoolToStr(ALoud, True), Ord(ALevel), AList, AText,
+    BoolToStr(AFlag, True), Length(APoints), BoolToStr(Assigned(APerson), True)]);
+end;
+
+function TToolCallService.Off: string;
+begin
+  Result := 'off';
+end;
+
+function TToolCallService.Bad(AValue: Integer): string;
+begin
+  Result := AValue.ToString;
 end;
 
 function TToolCallService.PointSum(const APoint: TToolCallPoint): Double;
@@ -259,12 +327,24 @@ begin
 end;
 
 function TMCPToolCallTest.ErrorOf(const AError: string): string;
+begin
+  Result := ErrorOfCall('raises', Format('{"error":"%s"}', [AError]));
+end;
+
+function TMCPToolCallTest.ErrorOfCall(const AName, AArgumentsJSON: string): string;
 var
   LData: TJSONObject;
+  LResult: TCallToolResult;
 begin
   Result := 'no error';
   try
-    CallTool('raises', Format('{"error":"%s"}', [AError])).Free;
+    LResult := CallTool(AName, AArgumentsJSON);
+    try
+      if LResult.IsError.GetValueOrDefault(False) then
+        Result := 'isError ' + (LResult.Content[0] as TTextContent).Text;
+    finally
+      LResult.Free;
+    end;
   except
     on E: EJRPCException do
     begin
@@ -297,18 +377,85 @@ end;
 procedure TMCPToolCallTest.TestErrorOfAnotherServer_IsNotOfThisOne;
 begin
   // -32022 would have the caller negotiate the version again, with a server that has nothing to do with it
-  Assert.AreEqual('EJRPCException -32603 ' + Format(SMCPToolCallError, ['EJRPCRemoteError', 'Unsupported version']),
-    ErrorOf('remote'));
+  Assert.AreEqual('isError Unsupported version', ErrorOf('remote'));
 end;
 
-procedure TMCPToolCallTest.TestErrorOfAClient_IsWrapped;
+procedure TMCPToolCallTest.TestErrorOfAClient_IsOfTheTool;
 begin
-  Assert.AreEqual('EJRPCException -32603 ' + Format(SMCPToolCallError, ['EJRPCClientError', 'No answer']), ErrorOf('client'));
+  Assert.AreEqual('isError No answer', ErrorOf('client'));
 end;
 
-procedure TMCPToolCallTest.TestOtherException_IsWrapped;
+procedure TMCPToolCallTest.TestOtherException_IsOfTheTool;
 begin
-  Assert.AreEqual('EJRPCException -32603 ' + Format(SMCPToolCallError, ['EArgumentException', 'Not good']), ErrorOf('other'));
+  Assert.AreEqual('isError Not good', ErrorOf('other'));
+end;
+
+procedure TMCPToolCallTest.TestAccessViolation_KeepsItsAddressesPrivate;
+begin
+  Assert.AreEqual('isError ' + SJRPCUnexpectedError, ErrorOf('violation'));
+end;
+
+procedure TMCPToolCallTest.TestOptionalArguments_GetTheirDefaults;
+begin
+  Assert.AreEqual('n 1 42 1.5 True 1 [a,b] [] False 0 False',
+    CallToolText('options', '{"name":"n","other":1}'));
+end;
+
+procedure TMCPToolCallTest.TestOptionalArguments_NullIsTheDefault;
+begin
+  Assert.AreEqual('n 1 42 1.5 True 1 [a,b] [] False 0 False',
+    CallToolText('options', '{"name":"n","other":1,"limit":null,"level":null,"list":null}'));
+end;
+
+procedure TMCPToolCallTest.TestOptionalArguments_AreUsedWhenSent;
+begin
+  Assert.AreEqual('n 1 0 2 False 0 [] [t] True 1 True',
+    CallToolText('options', '{"name":"n","other":1,"limit":0,"ratio":2,"loud":false,"level":"low","list":"",' +
+      '"text":"t","flag":true,"points":[{"x":1,"y":2,"z":3}],"person":{"firstName":"Ada","birthYear":1815}}'));
+end;
+
+procedure TMCPToolCallTest.TestMissingRequiredArguments_AreAllNamed;
+begin
+  Assert.AreEqual('isError ' + Format(SMCPMissingArgumentsFmt, ['name, other']), ErrorOfCall('options', '{"limit":1}'));
+end;
+
+procedure TMCPToolCallTest.TestInputSchema_HasRequiredAndDefaults;
+var
+  LSchema, LProps: TJSONObject;
+begin
+  LSchema := FConfig.Tools.Registry['options'].InputSchema;
+  LProps := LSchema.GetValue('properties') as TJSONObject;
+
+  Assert.AreEqual('["name","other"]', LSchema.GetValue('required').ToJSON);
+  Assert.AreEqual('42', LProps.GetValue<TJSONObject>('limit').GetValue('default').ToJSON);
+  Assert.AreEqual('1.5', LProps.GetValue<TJSONObject>('ratio').GetValue('default').ToJSON);
+  Assert.AreEqual('true', LProps.GetValue<TJSONObject>('loud').GetValue('default').ToJSON);
+  Assert.AreEqual('"high"', LProps.GetValue<TJSONObject>('level').GetValue('default').ToJSON);
+  Assert.AreEqual('"a,b"', LProps.GetValue<TJSONObject>('list').GetValue('default').ToJSON);
+  Assert.IsNull(LProps.GetValue<TJSONObject>('text').GetValue('default'));
+end;
+
+procedure TMCPToolCallTest.TestHandWrittenSchema_IsFollowed;
+begin
+  FConfig.Tools.Registry['person_label'].ExchangeInputSchema(TJSONObject.ParseJSONValue(
+    '{"type":"object","properties":{"person":{"type":"object","default":{"firstName":"Bob","birthYear":1900}}}}') as TJSONObject);
+
+  Assert.AreEqual('Bob-1900', CallToolText('person_label', '{}'));
+end;
+
+procedure TMCPToolCallTest.TestInvalidDefault_RaisesAtRegistration;
+begin
+  Assert.WillRaiseWithMessageRegex(
+    procedure
+    begin
+      FConfig.Tools.RegisterTool(TToolCallService, 'Bad', 'bad', '')
+        .WithParam('AValue', 'value', '', 'default=many').EndTool;
+    end, EMCPException, 'many');
+end;
+
+procedure TMCPToolCallTest.TestDisabledTool_IsNotFound;
+begin
+  Assert.AreEqual('EJRPCInvalidParamsError -32602 ' + Format(SMCPToolNotFound, ['off']), ErrorOfCall('off', '{}'));
 end;
 
 procedure TMCPToolCallTest.TestRecordArgument_CamelCaseKeys_AreBound;

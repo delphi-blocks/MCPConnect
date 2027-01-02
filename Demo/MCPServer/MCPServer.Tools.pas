@@ -69,7 +69,7 @@ type
     [McpTool('add_task', 'Add a new task to the todo list')]
     function AddTask(
       [McpParam('title', 'Title of the task')] const ATitle: string;
-      [McpParam('description', 'Optional description of the task')] const ADescription: string = ''
+      [McpParam('description', 'Optional description of the task', 'optional')] const ADescription: string = ''
     ): string;
 
     [McpTool('list_tasks', 'List all tasks in the todo list. Call this tool when the user wants to work with tasks: it includes an interactive UI to delete and complete tasks')]

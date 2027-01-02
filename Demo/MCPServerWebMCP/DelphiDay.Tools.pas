@@ -70,18 +70,18 @@ type
 
     [McpTool('search_speakers', 'Search the speakers of Delphi Day 2027 by name, company or topic. Returns each speaker with their company, topics and sessions.', 'readonly,webmcp')]
     function SearchSpeakers(
-      [McpParam('query', 'Text to look for in the speaker name, company, topics or session titles. Empty for everyone.')] const AQuery: string = '';
-      [McpParam('topic', 'Only speakers with a session in this track, e.g. AI, Tooling, Web & Data, Language & RTL, Mobile & Cross-platform')] const ATopic: string = ''
+      [McpParam('query', 'Text to look for in the speaker name, company, topics or session titles. Empty for everyone.', 'optional')] const AQuery: string = '';
+      [McpParam('topic', 'Only speakers with a session in this track, e.g. AI, Tooling, Web & Data, Language & RTL, Mobile & Cross-platform', 'optional')] const ATopic: string = ''
     ): TMCPResponse<string>;
 
     // --- /sessions ---------------------------------------------------------
 
     [McpTool('search_sessions', 'Search the sessions (seminars on Tuesday 8 June, talks on Wednesday 9 June) by text, track, level or day. Returns the session numbers to use with get_session and add_to_schedule.', 'readonly,webmcp')]
     function SearchSessions(
-      [McpParam('query', 'Text to look for in the title, summary, track or speaker. Empty for any.')] const AQuery: string = '';
-      [McpParam('track', 'Only this track, e.g. AI, Tooling, Web & Data, Language & RTL, Mobile & Cross-platform, Delphi')] const ATrack: string = '';
-      [McpParam('level', 'Only this level: Beginner, Intermediate or Advanced')] const ALevel: string = '';
-      [McpParam('day', '1 = Tuesday 8 June (seminars), 2 = Wednesday 9 June (conference), 0 = both')] ADay: Integer = 0
+      [McpParam('query', 'Text to look for in the title, summary, track or speaker. Empty for any.', 'optional')] const AQuery: string = '';
+      [McpParam('track', 'Only this track, e.g. AI, Tooling, Web & Data, Language & RTL, Mobile & Cross-platform, Delphi', 'optional')] const ATrack: string = '';
+      [McpParam('level', 'Only this level: Beginner, Intermediate or Advanced', 'optional')] const ALevel: string = '';
+      [McpParam('day', '1 = Tuesday 8 June (seminars), 2 = Wednesday 9 June (conference), 0 = both', 'optional')] ADay: Integer = 0
     ): TMCPResponse<string>;
 
     [McpTool('get_session', 'Get the full details of one session: title, speaker, time, room, level and abstract.', 'readonly,webmcp')]
@@ -112,13 +112,13 @@ type
     [McpTool('check_availability', 'Check whether a number of tickets of one type can still be bought. Does not reserve anything.', 'readonly,webmcp')]
     function CheckAvailability(
       [McpParam('ticket_type', 'The ticket type: seminar, conference, combo or student')] const ATicketType: string;
-      [McpParam('quantity', 'How many tickets, 1 to 10')] AQuantity: Integer = 1
+      [McpParam('quantity', 'How many tickets, 1 to 10', 'default=1')] AQuantity: Integer = 1
     ): TMCPResponse<string>;
 
     [McpTool('add_to_cart', 'Add tickets to the visitor''s cart. Nothing is bought until the visitor confirms the order on the Checkout page.', 'webmcp')]
     function AddToCart(
       [McpParam('ticket_type', 'The ticket type: seminar, conference, combo or student')] const ATicketType: string;
-      [McpParam('quantity', 'How many tickets to add, 1 to 10')] AQuantity: Integer = 1
+      [McpParam('quantity', 'How many tickets to add, 1 to 10', 'default=1')] AQuantity: Integer = 1
     ): TMCPResponse<string>;
 
     // --- /checkout ---------------------------------------------------------

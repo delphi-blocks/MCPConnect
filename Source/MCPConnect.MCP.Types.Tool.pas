@@ -40,6 +40,21 @@ const
   /// </summary>
   MCP_TOOL_PARAM_HEADER_TAG = 'header';
 
+  /// <summary>
+  ///   The [McpParam] tag (and the WithParam one) that leaves a parameter out
+  ///   of the "required" list of the schema. When the client does not send it
+  ///   the method gets the zero value of its type.
+  /// </summary>
+  MCP_TOOL_PARAM_OPTIONAL_TAG = 'optional';
+
+  /// <summary>
+  ///   The [McpParam] tag (and the WithParam one) with the value the method
+  ///   gets when the client does not send the parameter, which is optional
+  ///   then. Delphi's own default value is not in the RTTI, and so has to be
+  ///   repeated here.
+  /// </summary>
+  MCP_TOOL_PARAM_DEFAULT_TAG = 'default';
+
 type
   /// <summary>
   /// Optional properties describing tool behavior

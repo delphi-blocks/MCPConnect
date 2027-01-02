@@ -18,7 +18,7 @@ unit MCPConnect.Install;
   (Claude Code, Codex, Cursor, ...): "MyServer.exe /mcp:install". A STDIO server
   registers its own executable; an HTTP server registers its url, and can be
   installed by any console program (the server itself or a separate one).
-  See Docs/install-spec.md.
+  See Docs/install.md.
 }
 
 interface

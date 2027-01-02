@@ -80,8 +80,8 @@ begin
 
     // Blocks until the client closes the pipes. If the host process needs to
     // do something else in the meantime (drive a UI, poll a queue), use
-    // StartServer and call ProcessRequests in your own loop instead - see
-    // TMCPStdioServer in MCPConnect.Transport.Stdio.pas.
+    // StartServer instead: it serves the requests in a thread of its own and
+    // returns at once. Terminated says when the client has gone.
     LServer.StartServerAndWait;
   finally
     LServer.Free;

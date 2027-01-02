@@ -1881,7 +1881,7 @@ var
 begin
   // HttpOnly: not readable from JS (mitigates session-id theft via XSS)
   // SameSite=Strict: never sent on cross-site requests (mitigates CSRF)
-  // Secure: HTTPS-only transmission; opt out via Security.SetCookieSecure(False) for plain-HTTP/dev setups
+  // Secure: HTTPS-only transmission; pass ASecure = False for plain-HTTP/dev setups
   LCookie := Format('%s=%s; Path=/; HttpOnly; SameSite=Strict', [AName, AValue]);
   if ASecure then
     LCookie := LCookie + '; Secure';

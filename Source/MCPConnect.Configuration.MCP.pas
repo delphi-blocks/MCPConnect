@@ -301,25 +301,25 @@ type
     function SetScopeSeparator(const ASeparator: string): TMCPServerConfig;
 
     /// <summary>
-    ///   Sets the server name returned in the MCP initialize response.
+    ///   Sets the server name returned in the server info.
     ///   Identifies the server to MCP clients (Claude Desktop, etc.).
     /// </summary>
-    /// <param name="AName">Human-readable server name (default: 'MCPServer')</param>
+    /// <param name="AName">Human-readable server name (default: '')</param>
     /// <returns>Self for fluent chaining</returns>
     function SetName(const AName: string): TMCPServerConfig;
 
     /// <summary>
-    ///   Sets the server description returned in the MCP initialize response.
+    ///   Sets the server description returned in the server info.
     /// </summary>
     /// <param name="ADescription">Description for the server (default: '')</param>
     /// <returns>Self for fluent chaining</returns>
     function SetDescription(const ADescription: string): TMCPServerConfig;
 
     /// <summary>
-    ///   Sets the server version returned in the MCP initialize response.
+    ///   Sets the server version returned in the server info.
     ///   Helps clients identify server capabilities and compatibility.
     /// </summary>
-    /// <param name="AVersion">Semantic version string (default: '1.0')</param>
+    /// <param name="AVersion">Semantic version string (default: '')</param>
     /// <returns>Self for fluent chaining</returns>
     function SetVersion(const AVersion: string): TMCPServerConfig;
 
@@ -585,12 +585,6 @@ type
     AllowedMethods: TArray<string>;
     AllowedOrigins: TArray<string>;
 
-    /// <summary>
-    ///   Whether session/auth cookies are sent with the "Secure" attribute (HTTPS only).
-    ///   Default: True. Set to False only for plain-HTTP local/dev deployments,
-    ///   where browsers would otherwise silently drop the cookie.
-    /// </summary>
-    CookieSecure: Boolean;
     ExposeHeaders: TArray<string>;
     RequireOrigin: Boolean;
 
@@ -626,7 +620,6 @@ type
     function SetCORS(AEnable: Boolean): TMCPSecurityConfig;
     function SetAllowedMethods(const AMethods: TArray<string>): TMCPSecurityConfig;
     function SetAllowedOrigins(const AOrigins: TArray<string>): TMCPSecurityConfig;
-    function SetCookieSecure(AEnable: Boolean): TMCPSecurityConfig;
     function SetExposeHeaders(const AHeaders: TArray<string>): TMCPSecurityConfig;
     function SetRequireOrigin(AEnable: Boolean): TMCPSecurityConfig;
 
@@ -3284,7 +3277,6 @@ constructor TMCPSecurityConfig.Create(AConfig: IMCPConfig);
 begin
   inherited Create(AConfig);
   AllowedMethods := ['POST'];
-  CookieSecure := True;
 
   // None of the three is opt-in: 2026-07-28 requires all of them of every
   // server, so the defaults are the specification and the Set... calls are
@@ -3350,12 +3342,6 @@ begin
     LInstance.Free;
     raise EMCPException.CreateFmt(SAuthorizerClassInvalidFmt, [FAuthorizerClass.ClassName]);
   end;
-end;
-
-function TMCPSecurityConfig.SetCookieSecure(AEnable: Boolean): TMCPSecurityConfig;
-begin
-  CookieSecure := AEnable;
-  Result := Self;
 end;
 
 function TMCPSecurityConfig.SetAllowedMethods(const AMethods: TArray<string>): TMCPSecurityConfig;

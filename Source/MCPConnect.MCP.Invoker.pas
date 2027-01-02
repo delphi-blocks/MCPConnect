@@ -150,6 +150,29 @@ uses
   MCPConnect.Content.Writers,
   MCPConnect.MCP.UriTemplate;
 
+/// <summary>
+///   Takes what a resource or template method returned as the answer itself,
+///   when it is a TResourceContentsList or a single TResourceContents. The
+///   result owns it from then on.
+/// </summary>
+function TryContentsToResult(const AMethodResult: TValue; out AResult: TBaseResult): Boolean;
+var
+  LResult: TReadResourceResult;
+begin
+  AResult := nil;
+
+  if AMethodResult.IsType<TResourceContentsList>(False) then
+    AResult := TReadResourceResult.Create(AMethodResult.AsObject as TResourceContentsList)
+  else if AMethodResult.IsType<TResourceContents>(False) then
+  begin
+    LResult := TReadResourceResult.Create;
+    LResult.Contents.Add(AMethodResult.AsObject as TResourceContents);
+    AResult := LResult;
+  end;
+
+  Result := Assigned(AResult);
+end;
+
 function TMCPInvoker.GetArgumentsNeonConfig: INeonConfiguration;
 begin
   Result := nil;
@@ -448,9 +471,9 @@ begin
   if LMethodResult.IsType<TReadResourceResult>(False) then
     Exit(LMethodResult.AsObject as TReadResourceResult);
 
-  // If the result is already a TResourceContents just assign it
-  if LMethodResult.IsType<TResourceContents>(False) then
-    Exit(TReadResourceResult.Create(LMethodResult.AsObject as TResourceContentsList));
+  // Contents the method built itself, one or a list, are used as they are
+  if TryContentsToResult(LMethodResult, Result) then
+    Exit;
 
   // A resource that cannot be served without more input answers with the
   // requests it needs filled (MRTR)
@@ -658,9 +681,9 @@ begin
   if LResult.IsType<TReadResourceResult>(False) then
     Exit(LResult.AsObject as TReadResourceResult);
 
-  // If the result is already a TContentList just use it
-  if LResult.IsType<TResourceContentsList>(False) then
-    Exit(TReadResourceResult.Create(LResult.AsObject as TResourceContentsList));
+  // Contents the method built itself, one or a list, are used as they are
+  if TryContentsToResult(LResult, Result) then
+    Exit;
 
   // A template that cannot be served without more input answers with the
   // requests it needs filled (MRTR)

@@ -44,7 +44,6 @@ type
     destructor Destroy; override;
 
     procedure BeforeDestruction; override;
-    procedure ProcessRequests;
     procedure StartServer;
     procedure StartServerAndWait;
     procedure StopServer;
@@ -513,11 +512,6 @@ end;
 function TMCPStdioServer.GetTerminated: Boolean;
 begin
   Result := not Assigned(FWorker) or FWorker.Terminated;
-end;
-
-procedure TMCPStdioServer.ProcessRequests;
-begin
-  // TODO: Implement synchronous request processing
 end;
 
 procedure TMCPStdioServer.SetActive(const Value: Boolean);

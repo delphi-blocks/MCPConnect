@@ -126,6 +126,33 @@ type
   end;
 
   /// <summary>
+  ///   Methods that build the contents themselves, one or a list.
+  /// </summary>
+  TContentsService = class
+  public
+    [McpResource('one', 'res://one', 'application/json')]
+    function One: TTextResourceContents;
+
+    [McpResource('base', 'res://base', 'application/json')]
+    function Base: TResourceContents;
+
+    [McpResource('blob', 'res://blob', 'application/json')]
+    function Blob: TBlobResourceContents;
+
+    [McpResource('list', 'res://list', 'application/json')]
+    function List: TResourceContentsList;
+
+    [McpTemplate('one_of', 'one://{id}', 'application/json')]
+    function OneOf([McpParam('id', '')] const AId: string): TTextResourceContents;
+
+    [McpTemplate('blob_of', 'blob://{id}', 'application/json')]
+    function BlobOf([McpParam('id', '')] const AId: string): TBlobResourceContents;
+
+    [McpTemplate('list_of', 'list://{id}', 'application/json')]
+    function ListOf([McpParam('id', '')] const AId: string): TResourceContentsList;
+  end;
+
+  /// <summary>
   ///   resources/read of the URIs of a template, through TMCPResourcesApi.
   /// </summary>
   [TestFixture]
@@ -165,6 +192,16 @@ type
     [TestCase('Resource', 'res://bare,bare')]
     [TestCase('Template', 'any://thing,any thing')]
     procedure TestReadWithoutMimeType(const AUri, AExpected: string);
+
+    [Test]
+    [TestCase('Resource, one', 'res://one|my://1 text/x-mine one', '|')]
+    [TestCase('Resource, one as its base class', 'res://base|my://1 text/x-mine base', '|')]
+    [TestCase('Resource, one blob', 'res://blob|my://1 image/x-mine blob:AAEC', '|')]
+    [TestCase('Resource, a list', 'res://list|my://1 text/x-mine first;my://2 image/x-mine blob:AAEC', '|')]
+    [TestCase('Template, one', 'one://7|my://1 text/x-mine 7', '|')]
+    [TestCase('Template, one blob', 'blob://7|my://1 image/x-mine blob:AAEC', '|')]
+    [TestCase('Template, a list', 'list://7|my://1 text/x-mine first;my://2 image/x-mine blob:AAEC', '|')]
+    procedure TestContentsOfTheMethodAreUsedAsTheyAre(const AUri, AExpected: string);
   end;
 
 implementation
@@ -221,6 +258,52 @@ end;
 function TBareResources.ManualAny(const AName: string): string;
 begin
   Result := 'manual ' + AName;
+end;
+
+{ TContentsService }
+
+function TContentsService.One: TTextResourceContents;
+begin
+  Result := OneOf('one');
+end;
+
+function TContentsService.Base: TResourceContents;
+begin
+  Result := OneOf('base');
+end;
+
+function TContentsService.Blob: TBlobResourceContents;
+begin
+  Result := TBlobResourceContents.Create;
+  Result.Uri := 'my://1';
+  Result.MimeType := 'image/x-mine';
+  Result.Blob := 'AAEC';
+end;
+
+function TContentsService.List: TResourceContentsList;
+begin
+  Result := TResourceContentsList.Create;
+  Result
+    .AddText('my://1', 'text/x-mine', 'first')
+    .AddBlob('my://2', 'image/x-mine', 'AAEC');
+end;
+
+function TContentsService.OneOf(const AId: string): TTextResourceContents;
+begin
+  Result := TTextResourceContents.Create;
+  Result.Uri := 'my://1';
+  Result.MimeType := 'text/x-mine';
+  Result.Text := AId;
+end;
+
+function TContentsService.BlobOf(const AId: string): TBlobResourceContents;
+begin
+  Result := Blob;
+end;
+
+function TContentsService.ListOf(const AId: string): TResourceContentsList;
+begin
+  Result := List;
 end;
 
 { TMCPResourceFieldsTest }
@@ -464,7 +547,8 @@ begin
   FServer := TMCPServer.Create(nil);
   FServer.Plugin.Configure<IMCPConfig>.Resources
     .RegisterClass(TTemplateService)
-    .RegisterClass(TBareResources);
+    .RegisterClass(TBareResources)
+    .RegisterClass(TContentsService);
 
   FGarbage := TGarbageCollector.Create;
   FContext := TJRPCContext.Create;
@@ -541,6 +625,39 @@ var
 begin
   Assert.AreEqual(AExpected, ReadContents(AUri, LMimeType));
   Assert.AreEqual('text/plain', LMimeType);
+end;
+
+procedure TMCPTemplateReadTest.TestContentsOfTheMethodAreUsedAsTheyAre(const AUri, AExpected: string);
+var
+  LParams: TReadResourceParams;
+  LResult: TBaseResult;
+  LContent: TResourceContents;
+  LActual: string;
+begin
+  LParams := TReadResourceParams.Create;
+  try
+    LParams.Uri := AUri;
+    LResult := FApi.ReadResource(LParams);
+    try
+      LActual := '';
+      for LContent in (LResult as TReadResourceResult).Contents do
+      begin
+        if LActual <> '' then
+          LActual := LActual + ';';
+        LActual := LActual + LContent.Uri + ' ' + LContent.MimeType.GetValueOrDefault + ' ';
+        if LContent is TBlobResourceContents then
+          LActual := LActual + 'blob:' + TBlobResourceContents(LContent).Blob
+        else
+          LActual := LActual + (LContent as TTextResourceContents).Text;
+      end;
+    finally
+      LResult.Free;
+    end;
+  finally
+    LParams.Free;
+  end;
+
+  Assert.AreEqual(AExpected, LActual);
 end;
 
 initialization
